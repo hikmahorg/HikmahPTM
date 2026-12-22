@@ -1,34 +1,25 @@
-import { api, date, h, range, select, SUBJECTS, time } from './common.js';
+import { api, date, h, range, SUBJECTS, time } from './common.js';
 
 const app = document.getElementById('app');
-const details = { childName: '', isClassId: '', i2aClassId: '', parentName: '', phone: '', email: '', notes: '' };
 let portal;
-let step = 'details';
+let child; // the child being booked, or null while looking at the family's list
+let notes = '';
 let dayId;
 let picks = {}; // subject -> { dayId, start }
-let message = '';
+let message = ''; // something went wrong
+let notice = ''; // something went right
 let sending = false;
 
-/** The consultations this child needs. One teacher for both subjects means one longer visit. */
-function visits() {
-  const find = (id) => portal.classes.find((c) => c.id === Number(id));
-  const is = find(details.isClassId);
-  const i2a = find(details.i2aClassId);
-  if (!is || !i2a) return [];
-  if (is.teacher_id === i2a.teacher_id) return [{ subject: 'both', teacher: is, slots: portal.combinedSlots }];
-  return [
-    { subject: 'is', teacher: is, slots: 1 },
-    { subject: 'i2a', teacher: i2a, slots: 1 },
-  ];
-}
-
 async function refresh() {
-  portal = await api('GET', 'availability');
+  portal = await api('GET', 'family');
   if (!portal.days.some((d) => d.id === dayId)) dayId = portal.days[0]?.id;
   const taken = new Set(portal.taken.map((s) => `${s.day_id}:${s.teacher_id}:${s.start_min}`));
+  const mine = new Set(portal.mine.map((s) => `${s.day_id}:${s.start_min}`));
   portal.isTaken = (day, teacher, start) => taken.has(`${day}:${teacher}:${start}`);
+  portal.isMine = (day, start) => mine.has(`${day}:${start}`);
+  if (child) child = portal.children.find((s) => s.id === child.id && !s.appointments.length) ?? null;
 
-  const needed = visits();
+  const needed = child?.visits ?? [];
   for (const subject of Object.keys(picks)) {
     const visit = needed.find((v) => v.subject === subject);
     if (!visit) delete picks[subject];
@@ -39,72 +30,65 @@ async function refresh() {
   }
 }
 
-/** Whether a visit could start at this time: free, booked, short (runs into a booking) or clash (your other visit). */
+/** Whether a visit could start at this time: free, booked, short (runs into a booking) or clash (you are with another teacher). */
 function state(visit, day, start) {
   if (!day || start < day.start_min || start >= day.end_min) return 'booked';
   const times = Array.from({ length: visit.slots }, (_, i) => start + i * 10);
-  if (portal.isTaken(day.id, visit.teacher.teacher_id, start)) return 'booked';
-  if (times.some((t) => t >= day.end_min || portal.isTaken(day.id, visit.teacher.teacher_id, t))) return 'short';
+  if (portal.isTaken(day.id, visit.teacherId, start)) return 'booked';
+  if (times.some((t) => t >= day.end_min || portal.isTaken(day.id, visit.teacherId, t))) return 'short';
+  if (times.some((t) => portal.isMine(day.id, t))) return 'clash';
   const other = Object.entries(picks).find(([subject]) => subject !== visit.subject)?.[1];
   return other && other.dayId === day.id && times.includes(other.start) ? 'clash' : 'free';
 }
 
-function field(label, name, props = {}, hint) {
-  const { tag = 'input', ...rest } = props;
-  return h(
-    'label',
-    { class: 'field' },
-    label,
-    h(tag, { ...rest, value: details[name], oninput: (event) => (details[name] = event.target.value) }),
-    hint && h('small', {}, hint),
-  );
+const visitLine = (a) =>
+  h('div', { class: 'visit' },
+    h('span', { class: 'small muted' }, SUBJECTS[a.subject]),
+    h('strong', {}, `${date(a.day)}, ${range(a.start_min, a.slots)}`),
+    h('span', {}, [a.teacher_name, a.room].filter(Boolean).join(', ')));
+
+function childCard(s) {
+  const heading = h('div', {}, h('h2', {}, s.name), s.classes && h('p', { class: 'muted' }, s.classes));
+  if (s.appointments.length) {
+    return h('section', { class: 'card', 'aria-label': s.name }, heading, s.appointments.map(visitLine),
+      h('button', { type: 'button', class: 'btn sm danger noprint', onclick: () => cancel(s) }, 'Cancel or change'));
+  }
+  const canBook = portal.open && portal.days.length && s.visits.length;
+  return h('section', { class: 'card', 'aria-label': s.name }, heading,
+    canBook
+      ? h('button', {
+          type: 'button',
+          class: 'btn',
+          onclick: () => { child = s; picks = {}; notes = ''; message = notice = ''; render(true); },
+        }, 'Choose a time')
+      : h('p', { class: 'note' }, s.visits.length
+          ? 'Booking is not open at the moment. Please contact the school office.'
+          : 'No teacher is set for this child yet. Please contact the school office.'));
 }
 
-function classField(subject, name) {
-  const options = portal.classes.filter((c) => c.subject === subject).map((c) => [c.id, `${c.name} (${c.teacher_name})`]);
-  return h(
-    'label',
-    { class: 'field' },
-    `${SUBJECTS[subject]} class`,
-    select(
-      { required: true, onchange: (event) => (details[name] = event.target.value) },
-      [['', 'Choose a class'], ...options],
-      details[name],
-    ),
-  );
-}
-
-function detailsStep() {
+function familyStep() {
   return [
     h('div', { class: 'hello' },
       h('h1', {}, portal.title),
-      h('p', { class: 'muted' }, 'Book a 10-minute consultation for each subject. If one teacher takes both, you will see them once and cover both together.')),
-    h('form', {
-      class: 'card',
-      onsubmit: async (event) => {
-        event.preventDefault();
-        message = '';
-        try {
-          await refresh();
-          step = 'times';
-        } catch (error) {
-          message = error.message;
-        }
-        render(true);
-      },
-    },
-      h('h2', {}, 'Your child'),
-      field('Child’s full name', 'childName', { required: true, maxlength: 80, autocomplete: 'off' }),
-      classField('is', 'isClassId'),
-      classField('i2a', 'i2aClassId'),
-      h('h2', {}, 'You'),
-      field('Your name', 'parentName', { required: true, maxlength: 80, autocomplete: 'name' }),
-      field('Mobile number', 'phone', { required: true, type: 'tel', maxlength: 30, autocomplete: 'tel' }, 'So the school can reach you if anything changes.'),
-      field('Email (optional)', 'email', { type: 'email', maxlength: 120, autocomplete: 'email' }),
-      field('Anything we should know? (optional)', 'notes', { tag: 'textarea', maxlength: 500 }),
-      h('button', { class: 'btn' }, 'Choose a time')),
-    h('p', { class: 'small muted' }, 'More than one child? Book for each child in turn, using the same mobile number.'),
-  ];
+      h('p', { class: 'muted' }, `${portal.parentName ? `Assalamu alaikum ${portal.parentName}. ` : ''}Please book a consultation for each child. If one teacher takes both subjects, you will see them once and cover both together.`)),
+    notice && h('p', { class: 'ok', role: 'status' }, notice),
+    message && h('p', { class: 'err', role: 'alert' }, message),
+    portal.children.length ? portal.children.map(childCard) : h('p', { class: 'note' }, 'There are no children on your list. Please contact the school office.'),
+    h('p', { class: 'small muted' }, 'Is something wrong with these details? Please contact the school office.'),
+  ].flat();
+}
+
+async function cancel(s) {
+  if (!confirm(`Cancel ${s.firstName}’s booking? The times will be offered to other parents, and you can then choose new ones.`)) return;
+  message = notice = '';
+  try {
+    await api('DELETE', `family/bookings/${s.id}`);
+    notice = `${s.firstName}’s booking is cancelled.`;
+  } catch (error) {
+    message = error.message;
+  }
+  await refresh().catch(() => {});
+  render(true);
 }
 
 function slotButton(visit, day, start) {
@@ -127,17 +111,17 @@ function slotButton(visit, day, start) {
 }
 
 function timesStep() {
-  const needed = visits();
+  const needed = child.visits;
   const day = portal.days.find((d) => d.id === dayId);
   const starts = [];
   for (let t = day.start_min; t < day.end_min; t += 10) starts.push(t);
   const ready = needed.every((v) => picks[v.subject]);
   return [
     h('div', { class: 'hello' },
-      h('h1', {}, 'Choose your time'),
-      h('p', { class: 'muted' }, needed.length === 1
-        ? `${needed[0].teacher.teacher_name} teaches ${details.childName} both subjects, so you have one ${needed[0].slots * 10}-minute visit covering both.`
-        : `${details.childName} has two teachers, so please choose two different times.`)),
+      h('h1', {}, `Choose a time for ${child.firstName}`),
+      h('p', { class: 'muted' }, needed[0].subject === 'both'
+        ? `${needed[0].teacherName} teaches ${child.firstName} both subjects, so you have one ${needed[0].slots * 10}-minute visit covering both.`
+        : needed.length === 1 ? 'Please choose one time.' : `${child.firstName} has two teachers, so please choose two different times.`)),
     portal.days.length > 1 && h('div', { class: 'chips', role: 'group', 'aria-label': 'Day' },
       portal.days.map((d) => h('button', {
         type: 'button', class: 'chip', 'aria-pressed': String(d.id === dayId), onclick: () => { dayId = d.id; render(); },
@@ -146,12 +130,14 @@ function timesStep() {
     needed.map((visit) => {
       const buttons = starts.map((start) => slotButton(visit, day, start));
       return h('section', { class: 'card', 'aria-label': SUBJECTS[visit.subject] },
-        h('div', {}, h('h2', {}, SUBJECTS[visit.subject]), h('p', { class: 'muted' }, `${visit.teacher.teacher_name}, ${visit.slots * 10} minutes`)),
+        h('div', {}, h('h2', {}, SUBJECTS[visit.subject]), h('p', { class: 'muted' }, `${visit.teacherName}, ${visit.slots * 10} minutes`)),
         starts.some((start) => state(visit, day, start) === 'free')
           ? null
           : h('p', { class: 'note' }, 'There are no times left with this teacher on this day. Please try another day or contact the school office.'),
         h('div', { class: 'slots' }, buttons));
     }),
+    h('label', { class: 'field' }, 'Anything the teacher should know? (optional)',
+      h('textarea', { maxlength: 500, value: notes, oninput: (event) => (notes = event.target.value) })),
     h('div', { class: 'footer' },
       message && h('p', { class: 'err', role: 'alert' }, message),
       needed.filter((v) => picks[v.subject]).map((v) => {
@@ -160,66 +146,95 @@ function timesStep() {
           `${date(portal.days.find((d) => d.id === pick.dayId).day, 'short')}, ${range(pick.start, v.slots)}`);
       }),
       h('div', { class: 'two' },
-        h('button', { type: 'button', class: 'btn sec', onclick: () => { step = 'details'; message = ''; render(true); } }, 'Back'),
-        h('button', { type: 'button', class: 'btn', disabled: !ready || sending, onclick: confirm }, sending ? 'Booking…' : 'Confirm booking'))),
+        h('button', { type: 'button', class: 'btn sec', onclick: () => { child = null; message = ''; render(true); } }, 'Back'),
+        h('button', { type: 'button', class: 'btn', disabled: !ready || sending, onclick: book }, sending ? 'Booking…' : 'Confirm booking'))),
   ];
 }
 
-async function confirm() {
+async function book() {
   sending = true;
   message = '';
   render();
+  const name = child.firstName;
   try {
-    const { token } = await api('POST', 'bookings', {
-      ...details,
-      isClassId: Number(details.isClassId),
-      i2aClassId: Number(details.i2aClassId),
+    await api('POST', 'family/bookings', {
+      childId: child.id,
+      notes,
       appointments: Object.entries(picks).map(([subject, pick]) => ({ subject, ...pick })),
     });
-    // The part after # stays in the browser, so the secret is not written to server logs.
-    location.href = `/booking?new#${token}`;
+    child = null;
+    picks = {};
+    notice = `${name}’s booking is confirmed. Open your link again at any time to see it.`;
+    await refresh().catch(() => location.reload());
   } catch (error) {
-    sending = false;
+    if (error.status === 401) return location.reload();
     await refresh().catch(() => {});
     message = error.message;
-    render();
   }
+  sending = false;
+  render(!child);
 }
 
 function render(moved = false) {
-  let content;
-  if (!portal.open || !portal.days.length || !portal.classes.length) {
-    content = [h('h1', {}, portal.title), h('p', { class: 'note' }, 'Booking is not open at the moment. Please contact the school office.')];
-  } else {
-    // The class list can change while the page is open.
-    if (step === 'times' && !visits().length) step = 'details';
-    content = [
-      h('div', { class: 'seg', 'aria-hidden': 'true' }, h('div', { class: 'on' }), h('div', { class: step === 'times' ? 'on' : '' })),
-      step === 'details' && message && h('p', { class: 'err', role: 'alert' }, message),
-      ...(step === 'details' ? detailsStep() : timesStep()),
-    ].flat();
-  }
-  const focused = [...app.querySelectorAll('button')].indexOf(document.activeElement);
-  app.replaceChildren(...content.filter(Boolean));
-  if (moved) scrollTo(0, 0);
-  // Drawing the page again would otherwise lose a keyboard user's place among the times.
-  else if (focused >= 0) app.querySelectorAll('button')[focused]?.focus({ preventScroll: true });
+  const content = child ? timesStep() : familyStep();
+  const controls = () => [...app.querySelectorAll('button, textarea')];
+  const active = document.activeElement;
+  const focused = controls().indexOf(active);
+  const caret = active?.selectionStart;
+  app.replaceChildren(...content.flat().filter(Boolean));
+  if (moved) return scrollTo(0, 0);
+  // Drawing the page again would otherwise lose a parent's place while typing or using a keyboard.
+  const again = focused >= 0 && controls()[focused];
+  if (!again) return;
+  again.focus({ preventScroll: true });
+  if (again.tagName === 'TEXTAREA') again.setSelectionRange(caret, caret);
 }
 
 // Keep the times current, so a slot booked by another parent greys out without a refresh.
 setInterval(async () => {
-  if (step !== 'times' || sending || document.hidden) return;
+  if (!child || sending || document.hidden) return;
   try {
     await refresh();
-    if (!sending && step === 'times') render();
+    if (!sending) render();
   } catch {
     // The next check will catch up, and the server still refuses a slot that has gone.
   }
 }, 10_000);
 
-try {
-  await refresh();
-  render();
-} catch (error) {
-  app.replaceChildren(h('p', { class: 'err', role: 'alert' }, error.message));
+function signInPage(token, error) {
+  const digits = h('input', { class: 'digits', inputmode: 'numeric', pattern: '[0-9]{4}', maxlength: 4, required: true, autocomplete: 'off', title: '4 digits' });
+  app.replaceChildren(
+    h('div', { class: 'hello' }, h('h1', {}, 'Parent Consultations'), h('p', { class: 'muted' }, 'To keep your children’s details private, please confirm it is you.')),
+    h('form', {
+      class: 'card',
+      onsubmit: async (event) => {
+        event.preventDefault();
+        try {
+          await api('POST', 'family/signin', { token, digits: digits.value });
+          await start();
+        } catch (failure) {
+          signInPage(token, failure.message);
+        }
+      },
+    },
+      h('label', { class: 'field' }, 'Last 4 digits of your mobile number', digits, h('small', {}, 'The number the school has for you.')),
+      error ? h('p', { class: 'err', role: 'alert' }, error) : null,
+      h('button', { class: 'btn' }, 'Continue')));
+  digits.focus();
 }
+
+async function start() {
+  const token = location.hash.slice(1);
+  try {
+    // The part after # never leaves the browser in an address, so links are not written to server logs.
+    if (token && !(await api('POST', 'family/session', { token })).signedIn) return signInPage(token);
+    child = null;
+    await refresh();
+    render(true);
+  } catch (error) {
+    app.replaceChildren(h('h1', {}, 'Parent Consultations'), h('p', { class: error.status === 401 ? 'note' : 'err', role: 'alert' }, error.message));
+  }
+}
+
+addEventListener('hashchange', start);
+start();

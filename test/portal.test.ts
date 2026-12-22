@@ -9,6 +9,7 @@ Bun.env.ADMIN_PASSWORD = 'test-password';
 
 const { app } = await import('../src/app');
 const { migrate, pool, q, run } = await import('../src/db');
+const { parseCsv } = await import('../src/roster');
 
 const SHARED = 1;
 const ISLAMIC = 2;
@@ -25,16 +26,17 @@ async function call(method: string, path: string, body?: unknown, cookie = '') {
   return { status: response.status, data: await response.json(), cookie: response.headers.get('Set-Cookie')?.split(';')[0] ?? '' };
 }
 
-let family = 0;
-/** A booking request from a new family each time. Classes 1 and 2 share a teacher; 3 and 4 do not. */
-function request(shared: boolean, times: number[], extra: object = {}) {
-  family++;
+const FAMILIES = 24;
+const tokenOf = (family: number) => `token-${family}`;
+/** Family n has mobile 07700 9000nn, a child 100+n with one teacher and a child 200+n with two. */
+const digitsOf = (family: number) => String(family).padStart(4, '0');
+const signInAs = async (family: number, digits = digitsOf(family)) =>
+  call('POST', '/api/family/signin', { token: tokenOf(family), digits });
+const cookies: string[] = [];
+
+function request(family: number, shared: boolean, times: number[], extra: object = {}) {
   return {
-    childName: `Child ${family}`,
-    parentName: `Parent ${family}`,
-    phone: `07700 9${String(family).padStart(5, '0')}`,
-    isClassId: shared ? 1 : 3,
-    i2aClassId: shared ? 2 : 4,
+    childId: (shared ? 100 : 200) + family,
     appointments: shared
       ? [{ subject: 'both', dayId: DAY, start: times[0] }]
       : [
@@ -44,9 +46,10 @@ function request(shared: boolean, times: number[], extra: object = {}) {
     ...extra,
   };
 }
-const book = (body: unknown) => call('POST', '/api/bookings', body);
+const book = (family: number, shared: boolean, times: number[], extra: object = {}) =>
+  call('POST', '/api/family/bookings', request(family, shared, times, extra), cookies[family]);
 const signIn = async () => (await call('POST', '/api/admin/login', { password: 'test-password' })).cookie;
-const taken = async () => (await call('GET', '/api/availability')).data.taken;
+const taken = () => q('SELECT day_id, teacher_id, start_min FROM taken_slots ORDER BY teacher_id, start_min');
 
 beforeAll(async () => {
   const server = await mysql.createConnection({ uri: new URL('/', url).href });
@@ -58,33 +61,41 @@ beforeAll(async () => {
 afterAll(() => pool.end());
 
 beforeEach(async () => {
-  for (const table of ['bookings', 'taken_slots', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
+  for (const table of ['bookings', 'taken_slots', 'children', 'families', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
   await run("UPDATE settings SET title = 'Parent Consultations', booking_open = 1, combined_slots = 2");
   await run("INSERT INTO teachers (id, name, room) VALUES (1, 'Shared', 'R1'), (2, 'Islamic', 'R2'), (3, 'Ilm', 'R3')");
   await run("INSERT INTO classes (id, name, subject, teacher_id) VALUES (1, 'A', 'is', 1), (2, 'A', 'i2a', 1), (3, 'B', 'is', 2), (4, 'B', 'i2a', 3)");
   await run("INSERT INTO days (id, day, start_min, end_min) VALUES (1, '2099-01-04', 600, 660), (2, '2020-01-05', 600, 660)");
+  for (let n = 1; n <= FAMILIES; n++) {
+    await run('INSERT INTO families (id, token) VALUES (?, ?)', [n, tokenOf(n)]);
+    await run("INSERT INTO contacts VALUES (?, 1, ?, ?, '', '')", [n, `Parent ${n}`, `07700 90${digitsOf(n)}`]);
+    await run("INSERT INTO children (id, school_id, first_name, last_name, family_id, is_class_id, i2a_class_id) VALUES (?, ?, ?, 'One', ?, 1, 2), (?, ?, ?, 'Two', ?, 3, 4)", [
+      100 + n, `A${n}`, `Kid${n}`, n, 200 + n, `B${n}`, `Kid${n}`, n,
+    ]);
+    cookies[n] = (await signInAs(n)).cookie;
+  }
 });
 
 test('one teacher for both subjects gives one visit across two slots in a row', async () => {
-  const { status, data } = await book(request(true, [TEN]));
-  expect(status).toBe(201);
+  expect((await book(1, true, [TEN])).status).toBe(201);
   expect(await taken()).toEqual([
     { day_id: DAY, teacher_id: SHARED, start_min: 600 },
     { day_id: DAY, teacher_id: SHARED, start_min: 610 },
   ]);
-  const booking = (await call('GET', `/api/bookings/${data.token}`)).data;
-  expect(booking.appointments).toHaveLength(1);
-  expect(booking.appointments[0]).toMatchObject({ subject: 'both', start_min: 600, slots: 2 });
+  const page = (await call('GET', '/api/family', undefined, cookies[1])).data;
+  const child = page.children.find((s: { id: number }) => s.id === 101);
+  expect(child.appointments).toHaveLength(1);
+  expect(child.appointments[0]).toMatchObject({ subject: 'both', start_min: 600, slots: 2 });
 });
 
 test('the office can shorten that visit to one slot', async () => {
   await run('UPDATE settings SET combined_slots = 1');
-  expect((await book(request(true, [650]))).status).toBe(201);
+  expect((await book(1, true, [650])).status).toBe(201);
   expect(await taken()).toHaveLength(1);
 });
 
 test('different teachers give two separate slots', async () => {
-  expect((await book(request(false, [600, 630]))).status).toBe(201);
+  expect((await book(1, false, [600, 630])).status).toBe(201);
   expect(await taken()).toEqual([
     { day_id: DAY, teacher_id: ISLAMIC, start_min: 600 },
     { day_id: DAY, teacher_id: ILM, start_min: 630 },
@@ -92,31 +103,31 @@ test('different teachers give two separate slots', async () => {
 });
 
 test('different teachers cannot be booked at the same time', async () => {
-  expect((await book(request(false, [600, 600]))).status).toBe(400);
+  expect((await book(1, false, [600, 600])).status).toBe(400);
   expect(await taken()).toHaveLength(0);
 });
 
 test('a booked slot cannot be booked again, including half of a double slot', async () => {
-  await book(request(true, [610]));
-  for (const start of [600, 610, 620]) expect((await book(request(true, [start]))).status).toBe(409);
-  expect((await book(request(true, [630]))).status).toBe(201);
+  await book(1, true, [610]);
+  for (const start of [600, 610, 620]) expect((await book(2, true, [start])).status).toBe(409);
+  expect((await book(2, true, [630])).status).toBe(201);
 });
 
 test('when one of two chosen slots has gone, neither is booked', async () => {
-  await book(request(false, [600, 630]));
-  expect((await book(request(false, [610, 630]))).status).toBe(409);
+  await book(1, false, [600, 630]);
+  expect((await book(2, false, [610, 630])).status).toBe(409);
   expect(await taken()).toHaveLength(2);
   expect(await q('SELECT id FROM bookings')).toHaveLength(1);
 });
 
 test('only one of many parents pressing Confirm together gets the slot', async () => {
-  const results = await Promise.all(Array.from({ length: 20 }, () => book(request(true, [TEN]))));
+  const results = await Promise.all(Array.from({ length: 20 }, (_, i) => book(i + 1, true, [TEN])));
   expect(results.map((r) => r.status).sort()).toEqual([201, ...Array(19).fill(409)]);
   expect(await taken()).toHaveLength(2);
 });
 
 test('overlapping double slots requested together never share a slot', async () => {
-  const results = await Promise.all([600, 610, 620, 630, 640, 600, 610, 620, 630, 640].map((start) => book(request(true, [start]))));
+  const results = await Promise.all([600, 610, 620, 630, 640, 600, 610, 620, 630, 640].map((start, i) => book(i + 1, true, [start])));
   const booked = results.filter((r) => r.status === 201).length;
   expect(results.every((r) => r.status === 201 || r.status === 409)).toBe(true);
   expect(booked).toBeGreaterThan(0);
@@ -124,56 +135,157 @@ test('overlapping double slots requested together never share a slot', async () 
 });
 
 test('a parent cannot see two teachers at once for two children', async () => {
-  await book(request(true, [600], { phone: '07700 900123' }));
-  const clash = await book(request(false, [610, 640], { phone: '+44 (0)7700 900123' }));
+  await book(1, true, [600]);
+  const clash = await book(1, false, [610, 640]);
   expect(clash.status).toBe(409);
   expect(clash.data.error).toContain('another consultation');
-  expect((await book(request(false, [620, 640], { phone: '+44 7700 900123' }))).status).toBe(201);
+  expect((await book(1, false, [620, 640])).status).toBe(201);
 });
 
 test('a child can only be booked once, until the booking is cancelled', async () => {
-  const first = request(true, [600]);
-  const { data } = await book(first);
-  const again = { ...first, childName: first.childName.toUpperCase(), appointments: [{ subject: 'both', dayId: DAY, start: 640 }] };
-  expect((await book(again)).status).toBe(409);
-  expect((await call('DELETE', `/api/bookings/${data.token}`)).status).toBe(200);
+  await book(1, true, [600]);
+  expect((await book(1, true, [640])).status).toBe(409);
+  expect((await call('DELETE', '/api/family/bookings/101', undefined, cookies[1])).status).toBe(200);
   expect(await taken()).toHaveLength(0);
-  expect((await call('GET', `/api/bookings/${data.token}`)).status).toBe(404);
-  expect((await book(again)).status).toBe(201);
+  expect((await book(1, true, [640])).status).toBe(201);
 });
 
 test('times outside the day, off the grid, in the past or on unknown days are refused', async () => {
-  for (const start of [590, 605, 650, 660]) expect((await book(request(true, [start]))).status).toBe(400);
+  for (const start of [590, 605, 650, 660]) expect((await book(1, true, [start])).status).toBe(400);
   for (const dayId of [2, 99]) {
-    expect((await book(request(true, [600], { appointments: [{ subject: 'both', dayId, start: 600 }] }))).status).toBe(400);
+    expect((await book(1, true, [600], { appointments: [{ subject: 'both', dayId, start: 600 }] })).status).toBe(400);
   }
-});
-
-test('missing details and classes of the wrong subject are refused', async () => {
-  for (const extra of [{ childName: ' ' }, { phone: '123' }, { email: 'nope' }, { isClassId: 2 }, { i2aClassId: null }]) {
-    expect((await book(request(true, [600], extra))).status).toBe(400);
-  }
-  expect((await book(request(true, [600], { appointments: [null] }))).status).toBe(409);
+  expect((await book(1, true, [600], { appointments: [null] })).status).toBe(409);
 });
 
 test('nobody can book while booking is closed', async () => {
   await run('UPDATE settings SET booking_open = 0');
-  expect((await book(request(true, [600]))).status).toBe(403);
+  expect((await book(1, true, [600])).status).toBe(403);
 });
 
-test('the public page never carries family details', async () => {
-  const body = request(true, [600], { email: 'secret@example.com', notes: 'private note' });
-  await book(body);
-  const response = JSON.stringify((await call('GET', '/api/availability')).data);
-  for (const secret of [body.childName, body.parentName, body.phone, 'secret@example.com', 'private note']) {
-    expect(response).not.toContain(secret);
-  }
+test('a child with one subject needs one slot, and a class without a teacher cannot be booked', async () => {
+  await run('UPDATE children SET i2a_class_id = NULL WHERE id = 201');
+  expect((await book(1, false, [600], { appointments: [{ subject: 'is', dayId: DAY, start: 600 }] })).status).toBe(201);
+  await run('UPDATE classes SET teacher_id = NULL WHERE id = 4');
+  expect((await book(2, false, [610, 620])).status).toBe(409);
+});
+
+test('a parent sees their own children only, and nothing about who took other slots', async () => {
+  await book(2, true, [600], { notes: 'private note' });
+  const { data } = await call('GET', '/api/family', undefined, cookies[1]);
+  expect(data.children.map((s: { id: number }) => s.id).sort()).toEqual([101, 201]);
+  expect(data.taken).toHaveLength(2);
+  expect(data.mine).toHaveLength(0);
+  const page = JSON.stringify(data);
+  for (const secret of ['Kid2', 'Parent 2', '900002', 'private note', tokenOf(2)]) expect(page).not.toContain(secret);
+});
+
+test('a parent cannot book or cancel for another family’s child', async () => {
+  expect((await book(1, true, [600], { childId: 102 })).status).toBe(404);
+  expect(await taken()).toHaveLength(0);
+  await book(2, true, [600]);
+  expect((await call('DELETE', '/api/family/bookings/102', undefined, cookies[1])).status).toBe(404);
+  expect(await taken()).toHaveLength(2);
+});
+
+test('the link alone shows nothing until the right digits are given', async () => {
+  expect((await call('GET', '/api/family')).status).toBe(401);
+  expect((await call('POST', '/api/family/bookings', request(1, true, [600]))).status).toBe(401);
+  expect((await call('GET', '/api/family', undefined, `consultations_family=${tokenOf(1)}:1`)).status).toBe(401);
+  expect((await call('GET', '/api/family', undefined, `consultations_family=${tokenOf(1)}%3A1.${'A'.repeat(43)}%3D`)).status).toBe(401);
+  const wrong = await signInAs(1, '9999');
+  expect(wrong.status).toBe(401);
+  expect(wrong.cookie).toBe('');
+  expect(JSON.stringify(wrong.data)).not.toContain('Parent');
+  expect((await call('POST', '/api/family/signin', { token: tokenOf(1), digits: '' })).status).toBe(400);
+  // Another family's digits do not open this family's link.
+  expect((await signInAs(1, digitsOf(2))).status).toBe(401);
+  // Being signed in to one family does not count for another family's link.
+  expect((await call('POST', '/api/family/session', { token: tokenOf(2) }, cookies[1])).data.signedIn).toBe(false);
+  expect((await call('POST', '/api/family/session', { token: tokenOf(1) }, cookies[1])).data.signedIn).toBe(true);
+});
+
+test('guessing the digits locks the link, even with many guesses at once', async () => {
+  const results = await Promise.all(Array.from({ length: 20 }, (_, i) => signInAs(1, String(5000 + i))));
+  expect(results.filter((r) => r.status === 401)).toHaveLength(5);
+  expect(results.filter((r) => r.status === 429)).toHaveLength(15);
+  expect((await signInAs(1)).status).toBe(429);
+  expect((await signInAs(2)).status).toBe(200);
+});
+
+test('either parent can sign in, and a replaced link stops working everywhere', async () => {
+  await run("INSERT INTO contacts VALUES (1, 2, 'Other parent', '', '07700 905555', '')");
+  const other = await signInAs(1, '5555');
+  expect((await call('GET', '/api/family', undefined, other.cookie)).data.parentName).toBe('Other parent');
+  await call('POST', '/api/admin/links', { familyId: 1 }, await signIn());
+  expect((await call('GET', '/api/family', undefined, other.cookie)).status).toBe(401);
+  expect((await signInAs(1)).status).toBe(404);
+});
+
+const LIST = `ID,Name,Surname,Classes,Teachers,Contact 1 (main),C1 Email,C1 Address,C1 Tel,C1 Mob,C1 Mob2,Contact 2,C2 Mob
+10,Aisha,Khan,"is 1, I2A7","Teacher X, Teacher Y","Khan, Sara",sara@example.com,"1 Road
+Town",,7700900101,,Ali Khan,+44 7700 900102
+11,Bilal,Khan,"IS1, I2A 7","Teacher X, Teacher Y","Khan, Sara",SARA@example.com,,,07700 900101,,,
+12,"Zoë ""Zo""",Lee,IS1,Teacher X,Pat Lee,not-an-email,,,123,,,
+`;
+
+test('spreadsheet rows keep quotes, commas and line breaks', () => {
+  expect(parseCsv('\ufeffa,"b ""c"", d\ne"\r\n\r\nf,')).toEqual([['a', 'b "c", d\ne'], ['f', '']]);
+});
+
+test('importing the student list is checked first, then groups brothers and sisters', async () => {
+  const cookie = await signIn();
+  const check = await call('POST', '/api/admin/import', { csv: LIST }, cookie);
+  expect(check.data).toMatchObject({ children: 3, families: 2 });
+  expect(check.data.leaving).toHaveLength(FAMILIES * 2);
+  expect(check.data.problems.join()).toContain('no mobile number');
+  expect(await q("SELECT id FROM children WHERE school_id = '10'")).toHaveLength(0);
+
+  expect((await call('POST', '/api/admin/import', { csv: LIST, apply: true }, cookie)).status).toBe(200);
+  const { data } = await call('GET', '/api/admin/overview', undefined, cookie);
+  expect(data.families).toHaveLength(2);
+  const khan = data.families.find((f: { children: unknown[] }) => f.children.length === 2);
+  expect(khan.contacts.map((k: { mobile: string }) => k.mobile)).toEqual(['07700 900101', '07700 900102']);
+  expect(data.classes.map((c: { name: string }) => c.name)).toEqual(expect.arrayContaining(['IS1', 'I2A 7']));
+  expect((await call('POST', '/api/family/signin', { token: khan.token, digits: '0102' })).status).toBe(200);
+  // Children who left can no longer be seen or booked by their parents.
+  expect((await call('GET', '/api/family', undefined, cookies[1])).data.children).toHaveLength(0);
+  expect((await book(1, true, [600])).status).toBe(404);
+});
+
+test('importing again keeps links, bookings and children, and follows changed details', async () => {
+  const cookie = await signIn();
+  const load = (csv: string) => call('POST', '/api/admin/import', { csv, apply: true }, cookie);
+  await load(LIST);
+  const before = await q("SELECT s.id, f.token FROM children s JOIN families f ON f.id = s.family_id WHERE school_id = '10'");
+  await load(LIST.replaceAll(/sara@example.com/gi, 'new@example.com').replace('Aisha', 'Aishah'));
+  expect(await q("SELECT s.id, f.token FROM children s JOIN families f ON f.id = s.family_id WHERE school_id = '10' AND first_name = 'Aishah'")).toEqual(before);
+  expect(await q('SELECT id FROM children WHERE active = 1')).toHaveLength(3);
+  expect((await call('POST', '/api/admin/import', { csv: 'a,b\n1,2' }, cookie)).status).toBe(400);
+});
+
+test('the office can add and edit a family by hand', async () => {
+  const cookie = await signIn();
+  const save = (body: object) => call('POST', '/api/admin/families', body, cookie);
+  const parent = { name: 'New Parent', mobile: '+447700905678' };
+  const child = { firstName: 'New', lastName: 'Child', schoolId: 'N1', isClassId: 1, i2aClassId: null };
+  expect((await save({ contacts: [parent], children: [child] })).status).toBe(200);
+  const [{ id, family_id }] = await q<{ id: number; family_id: number }>("SELECT id, family_id FROM children WHERE school_id = 'N1'");
+  expect((await save({ contacts: [{ ...parent, mobile: '12' }], children: [child] })).status).toBe(400);
+  expect((await save({ contacts: [parent], children: [child] })).status).toBe(409);
+  // A child cannot be moved in from another family by sending its number.
+  expect((await save({ id: family_id, contacts: [parent], children: [{ ...child, id: 101 }] })).status).toBe(409);
+  expect((await save({ id: family_id, contacts: [parent], children: [{ ...child, id, firstName: 'Newer' }] })).status).toBe(200);
+  expect(await q('SELECT first_name FROM children WHERE id = ?', [id])).toEqual([{ first_name: 'Newer' }]);
+  await book(1, true, [600]);
+  expect((await save({ id: 1, contacts: [parent], children: [{ ...child, schoolId: 'B1', id: 201 }] })).status).toBe(409);
 });
 
 test('admin pages need the right password', async () => {
   expect((await call('GET', '/api/admin/overview')).status).toBe(401);
   expect((await call('POST', '/api/admin/teachers', { name: 'X' })).status).toBe(401);
   expect((await call('DELETE', '/api/admin/bookings/1')).status).toBe(401);
+  expect((await call('POST', '/api/admin/import', { csv: LIST }, cookies[1])).status).toBe(401);
   expect((await call('GET', '/api/admin/overview', undefined, 'consultations_admin=99999999999999.forged')).status).toBe(401);
   expect((await call('POST', '/api/admin/login', { password: 'wrong' })).status).toBe(401);
   expect((await call('GET', '/api/admin/overview', undefined, await signIn())).status).toBe(200);
@@ -181,10 +293,13 @@ test('admin pages need the right password', async () => {
 
 test('the admin overview shows who is coming, and the office can cancel', async () => {
   const cookie = await signIn();
-  await book(request(false, [600, 630], { notes: 'Wheelchair access' }));
+  await book(1, false, [600, 630], { notes: 'Wheelchair access' });
   const { data } = await call('GET', '/api/admin/overview', undefined, cookie);
   expect(data.appointments).toHaveLength(2);
-  expect(data.appointments[0]).toMatchObject({ teacher_name: 'Islamic', room: 'R2', start_min: 600, notes: 'Wheelchair access' });
+  expect(data.appointments[0]).toMatchObject({ teacher_name: 'Islamic', room: 'R2', start_min: 600, notes: 'Wheelchair access', phone: '07700 900001', outdated: 0 });
+  await run('UPDATE classes SET teacher_id = 1 WHERE id = 3');
+  const later = (await call('GET', '/api/admin/overview', undefined, cookie)).data;
+  expect(later.appointments.map((a: { outdated: number }) => a.outdated)).toEqual([1, 0]);
   expect((await call('DELETE', `/api/admin/bookings/${data.appointments[0].booking_id}`, undefined, cookie)).status).toBe(200);
   expect(await taken()).toHaveLength(0);
 });
@@ -194,9 +309,9 @@ test('a blocked slot cannot be booked, and a booked slot cannot be blocked or fr
   const block = (start: number, blocked: boolean) =>
     call('POST', '/api/admin/blocks', { dayId: DAY, teacherId: SHARED, start, blocked }, cookie);
   expect((await block(600, true)).status).toBe(200);
-  expect((await book(request(true, [600]))).status).toBe(409);
+  expect((await book(1, true, [600])).status).toBe(409);
   expect((await block(600, false)).status).toBe(200);
-  expect((await book(request(true, [600]))).status).toBe(201);
+  expect((await book(1, true, [600])).status).toBe(201);
   expect((await block(610, true)).status).toBe(409);
   await block(600, false);
   expect(await taken()).toHaveLength(2);
@@ -204,7 +319,7 @@ test('a blocked slot cannot be booked, and a booked slot cannot be blocked or fr
 
 test('setup changes that would strand a booking are refused', async () => {
   const cookie = await signIn();
-  await book(request(true, [640]));
+  await book(1, true, [640]);
   const post = (path: string, body: object) => call('POST', `/api/admin/${path}`, body, cookie);
   expect((await post('days', { id: DAY, day: '2099-01-04', start: 600, end: 650 })).status).toBe(409);
   expect((await post('days', { id: DAY, day: '2099-01-11', start: 600, end: 660 })).status).toBe(409);
@@ -212,7 +327,10 @@ test('setup changes that would strand a booking are refused', async () => {
   for (const path of ['teachers/1', 'classes/1', `days/${DAY}`]) {
     expect((await call('DELETE', `/api/admin/${path}`, undefined, cookie)).status).toBe(409);
   }
-  expect((await call('DELETE', '/api/admin/days/2', undefined, cookie)).status).toBe(200);
+  // A day that has passed can be cleared away with its bookings, ready for next term.
+  await run("UPDATE days SET day = '2020-01-12' WHERE id = 1");
+  expect((await call('DELETE', '/api/admin/days/1', undefined, cookie)).status).toBe(200);
+  expect(await q('SELECT id FROM bookings')).toHaveLength(0);
   expect((await post('teachers', { name: 'Shared' })).status).toBe(409);
   expect((await post('classes', { name: 'C', subject: 'is', teacherId: 999 })).status).toBe(409);
 });

@@ -2,8 +2,10 @@ import { type Context, Hono } from 'hono';
 import { serveStatic } from 'hono/bun';
 import * as admin from './admin';
 import { login, logout, requireAdmin } from './auth';
-import { availability, cancelBooking, createBooking, getBooking } from './bookings';
+import { cancelBooking, createBooking } from './bookings';
+import { familyPage, isSignedIn, requireParent, signIn } from './families';
 import { type Body, UserError } from './input';
+import { importList, newLink, saveFamily } from './roster';
 
 export const app = new Hono();
 
@@ -26,15 +28,22 @@ app.use('*', async (c, next) => {
 
 const page = (file: string) => serveStatic({ path: `./public/${file}` });
 app.get('/', page('index.html'));
-app.get('/booking', page('booking.html'));
 app.get('/admin', page('admin.html'));
 app.use('/static/*', serveStatic({ root: './public' }));
 
-app.get('/api/availability', async (c) => c.json(await availability()));
-app.post('/api/bookings', async (c) => c.json({ token: await createBooking(await readBody(c)) }, 201));
-app.get('/api/bookings/:token', async (c) => c.json(await getBooking(c.req.param('token'))));
-app.delete('/api/bookings/:token', async (c) => {
-  await cancelBooking({ token: c.req.param('token') });
+app.post('/api/family/session', async (c) => c.json({ signedIn: await isSignedIn(c, (await readBody(c)).token) }));
+app.post('/api/family/signin', async (c) => {
+  const body = await readBody(c);
+  await signIn(c, body.token, body.digits);
+  return c.json({ ok: true });
+});
+app.get('/api/family', async (c) => c.json(await familyPage(await requireParent(c))));
+app.post('/api/family/bookings', async (c) => {
+  await createBooking(await requireParent(c), await readBody(c));
+  return c.json({ ok: true }, 201);
+});
+app.delete('/api/family/bookings/:childId{[0-9]+}', async (c) => {
+  await cancelBooking({ childId: Number(c.req.param('childId')), parent: await requireParent(c) });
   return c.json({ ok: true });
 });
 
@@ -59,6 +68,8 @@ const saves = {
   classes: admin.saveClass,
   days: admin.saveDay,
   blocks: admin.setBlocked,
+  families: saveFamily,
+  links: newLink,
 };
 for (const [name, save] of Object.entries(saves)) {
   app.post(`/api/admin/${name}`, async (c) => {
@@ -66,8 +77,9 @@ for (const [name, save] of Object.entries(saves)) {
     return c.json({ ok: true });
   });
 }
+app.post('/api/admin/import', async (c) => c.json(await importList(await readBody(c))));
 app.delete('/api/admin/bookings/:id{[0-9]+}', async (c) => {
-  await cancelBooking({ id: Number(c.req.param('id')) });
+  await cancelBooking({ bookingId: Number(c.req.param('id')) });
   return c.json({ ok: true });
 });
 for (const table of ['teachers', 'classes', 'days'] as const) {

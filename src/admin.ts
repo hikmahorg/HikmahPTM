@@ -1,32 +1,54 @@
-import { type Day, getSettings, SLOT_MINUTES } from './bookings';
+import { type Day, getSettings, SLOT_MINUTES, today } from './bookings';
 import { errorCode, q, run, transaction } from './db';
 import { type Body, integer, text, UserError } from './input';
 
 export async function overview() {
-  const [settings, teachers, classes, days, appointments, blocked] = await Promise.all([
+  const [settings, teachers, classes, days, appointments, blocked, families, contacts, children] = await Promise.all([
     getSettings(),
     q('SELECT id, name, room FROM teachers ORDER BY name'),
     q('SELECT id, name, subject, teacher_id FROM classes ORDER BY subject, name'),
     q('SELECT id, day, start_min, end_min FROM days ORDER BY day'),
     q(
       `SELECT a.id, a.booking_id, a.day_id, a.teacher_id, a.subject, a.start_min, a.slots, d.day,
-              t.name AS teacher_name, t.room, i.name AS is_class, m.name AS i2a_class,
-              b.child_name, b.parent_name, b.phone, b.email, b.notes
+              t.name AS teacher_name, t.room, i.name AS is_class, m.name AS i2a_class, s.family_id,
+              CONCAT(s.first_name, ' ', s.last_name) AS child_name, b.parent_name, b.phone, b.notes,
+              -- The child has left, or moved to another teacher, since this was booked.
+              s.active = 0 OR (a.subject <> 'i2a' AND NOT i.teacher_id <=> a.teacher_id)
+                OR (a.subject <> 'is' AND NOT m.teacher_id <=> a.teacher_id) AS outdated
          FROM appointments a
          JOIN bookings b ON b.id = a.booking_id
-         JOIN classes i ON i.id = b.is_class_id
-         JOIN classes m ON m.id = b.i2a_class_id
+         JOIN children s ON s.id = b.child_id
+         LEFT JOIN classes i ON i.id = s.is_class_id
+         LEFT JOIN classes m ON m.id = s.i2a_class_id
          JOIN days d ON d.id = a.day_id
          JOIN teachers t ON t.id = a.teacher_id
         ORDER BY d.day, a.start_min, t.name`,
     ),
     q('SELECT day_id, teacher_id, start_min FROM taken_slots WHERE appointment_id IS NULL'),
+    q<{ id: number }>('SELECT id, token FROM families f WHERE EXISTS (SELECT 1 FROM children s WHERE s.family_id = f.id AND s.active = 1)'),
+    q<{ family_id: number }>('SELECT family_id, name, mobile, mobile2, email FROM contacts ORDER BY family_id, position'),
+    q<{ family_id: number }>(
+      `SELECT s.id, s.family_id, s.school_id, s.first_name, s.last_name, s.is_class_id, s.i2a_class_id, b.id IS NOT NULL AS booked
+         FROM children s LEFT JOIN bookings b ON b.child_id = s.id WHERE s.active = 1 ORDER BY s.last_name, s.first_name`,
+    ),
   ]);
-  return { settings, teachers, classes, days, appointments, blocked };
+  return {
+    settings,
+    teachers,
+    classes,
+    days,
+    appointments,
+    blocked,
+    families: families.map((f) => ({
+      ...f,
+      contacts: contacts.filter((k) => k.family_id === f.id),
+      children: children.filter((s) => s.family_id === f.id),
+    })),
+  };
 }
 
 /** Turns database rule failures into a message the office can act on. */
-async function guarded<T>(work: Promise<T>, messages: { duplicate?: string; inUse?: string; missing?: string }): Promise<T> {
+export async function guarded<T>(work: Promise<T>, messages: { duplicate?: string; inUse?: string; missing?: string }): Promise<T> {
   try {
     return await work;
   } catch (error) {
@@ -63,13 +85,13 @@ export async function saveTeacher(body: Body): Promise<void> {
 
 export async function saveClass(body: Body): Promise<void> {
   const name = text(body.name, 'the class name', 60);
-  const teacherId = integer(body.teacherId, 'a teacher');
+  const teacherId = body.teacherId === null ? null : integer(body.teacherId, 'a teacher');
   const messages = {
     duplicate: 'There is already a class with that name for this subject.',
     missing: 'That teacher no longer exists. Please refresh the page.',
   };
   if (body.id !== undefined) {
-    // The subject stays fixed, because bookings already made point at this class for that subject.
+    // The subject stays fixed, because children are already in this class for that subject.
     await guarded(run('UPDATE classes SET name = ?, teacher_id = ? WHERE id = ?', [name, teacherId, integer(body.id, 'a class')]), messages);
     return;
   }
@@ -117,11 +139,19 @@ export async function saveDay(body: Body): Promise<void> {
 
 const IN_USE = {
   teachers: 'This teacher still has a class or booked consultations. Change those first.',
-  classes: 'This class still has bookings. Cancel those first.',
+  classes: 'This class still has children in it. Move them first.',
   days: 'This day still has booked consultations. Cancel those first.',
 };
 
 export async function remove(table: keyof typeof IN_USE, id: number): Promise<void> {
+  // Clearing away a day that has passed takes its bookings too, so the children can be booked next term.
+  if (table === 'days') {
+    await run(
+      `DELETE b FROM bookings b JOIN appointments a ON a.booking_id = b.id JOIN days d ON d.id = a.day_id
+        WHERE d.id = ? AND d.day < ?`,
+      [id, today()],
+    );
+  }
   await guarded(run(`DELETE FROM ${table} WHERE id = ?`, [id]), { inUse: IN_USE[table] });
 }
 

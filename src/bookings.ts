@@ -1,4 +1,5 @@
 import { errorCode, q, run, transaction } from './db';
+import type { Parent } from './families';
 import { type Body, integer, text, UserError } from './input';
 
 export const SLOT_MINUTES = 10;
@@ -27,77 +28,56 @@ export function today(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
 }
 
-/** One form for each phone number, so 07700 900123 and +44 7700 900123 count as the same parent. */
-function phoneKey(phone: string): string {
-  const digits = phone.replace(/\(0\)/, '').replace(/\D/g, '').replace(/^(0044|44)/, '0');
-  if (digits.length < 10 || digits.length > 15) throw new UserError(400, 'Please enter a full phone number.');
-  return digits;
+export interface Visit {
+  subject: Subject | 'both';
+  teacherId: number;
+  slots: number;
 }
 
-/** Everything the public booking page needs. Taken slots carry no names. */
-export async function availability() {
-  const now = today();
-  const [settings, days, classes, taken] = await Promise.all([
-    getSettings(),
-    q<Day>('SELECT id, day, start_min, end_min FROM days WHERE day >= ? ORDER BY day', [now]),
-    q(
-      `SELECT c.id, c.name, c.subject, c.teacher_id, t.name AS teacher_name, t.room
-         FROM classes c JOIN teachers t ON t.id = c.teacher_id ORDER BY c.name`,
-    ),
-    q(
-      'SELECT s.day_id, s.teacher_id, s.start_min FROM taken_slots s JOIN days d ON d.id = s.day_id WHERE d.day >= ?',
-      [now],
-    ),
-  ]);
-  return {
-    title: settings.title,
-    open: settings.booking_open === 1,
-    combinedSlots: settings.combined_slots,
-    days,
-    classes,
-    taken,
-  };
+/**
+ * The consultations a child needs. One teacher for both subjects means one visit covering both.
+ * Empty when the child has no class, or a class that has no teacher yet, so the office can sort it out first.
+ */
+export function visitsFor(
+  child: { is_class: unknown; is_teacher: number | null; i2a_class: unknown; i2a_teacher: number | null },
+  combinedSlots: number,
+): Visit[] {
+  if ((child.is_class && !child.is_teacher) || (child.i2a_class && !child.i2a_teacher)) return [];
+  if (child.is_teacher && child.is_teacher === child.i2a_teacher) {
+    return [{ subject: 'both', teacherId: child.is_teacher, slots: combinedSlots }];
+  }
+  const visits: Visit[] = [];
+  if (child.is_teacher) visits.push({ subject: 'is', teacherId: child.is_teacher, slots: 1 });
+  if (child.i2a_teacher) visits.push({ subject: 'i2a', teacherId: child.i2a_teacher, slots: 1 });
+  return visits;
 }
 
-async function teacherOf(classId: number, subject: Subject): Promise<number> {
-  const [row] = await q<{ teacher_id: number }>('SELECT teacher_id FROM classes WHERE id = ? AND subject = ?', [classId, subject]);
-  if (!row) throw new UserError(400, 'Please choose both of your child’s classes.');
-  return row.teacher_id;
-}
-
-/** Books every consultation the child needs and returns the secret for the parent's own link. */
-export async function createBooking(body: Body): Promise<string> {
-  const childName = text(body.childName, 'your child’s name', 80);
-  const parentName = text(body.parentName, 'your name', 80);
-  const phone = text(body.phone, 'your mobile number', 30);
-  const parentKey = phoneKey(phone);
-  const email = text(body.email, 'your email address', 120, false);
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new UserError(400, 'Please check your email address.');
+/** Books every consultation one of this parent's own children needs. */
+export async function createBooking(parent: Parent, body: Body): Promise<void> {
+  const childId = integer(body.childId, 'a child');
   const notes = text(body.notes, 'your note', 500, false);
-  const isClassId = integer(body.isClassId, 'an Islamic Studies class');
-  const i2aClassId = integer(body.i2aClassId, 'an Ilm to Amal class');
-
   const settings = await getSettings();
   if (!settings.booking_open) throw new UserError(403, 'Booking is closed. Please contact the school office.');
 
-  // The classes decide which teachers are seen. The browser only sends the times.
-  const isTeacher = await teacherOf(isClassId, 'is');
-  const i2aTeacher = await teacherOf(i2aClassId, 'i2a');
-  const needed =
-    isTeacher === i2aTeacher
-      ? [{ subject: 'both', teacherId: isTeacher, slots: settings.combined_slots }]
-      : [
-          { subject: 'is', teacherId: isTeacher, slots: 1 },
-          { subject: 'i2a', teacherId: i2aTeacher, slots: 1 },
-        ];
+  const [child] = await q<Parameters<typeof visitsFor>[0]>(
+    `SELECT s.is_class_id AS is_class, i.teacher_id AS is_teacher, s.i2a_class_id AS i2a_class, m.teacher_id AS i2a_teacher
+       FROM children s LEFT JOIN classes i ON i.id = s.is_class_id LEFT JOIN classes m ON m.id = s.i2a_class_id
+      WHERE s.id = ? AND s.family_id = ? AND s.active = 1`,
+    [childId, parent.familyId],
+  );
+  if (!child) throw new UserError(404, 'That child is not on your family’s list. Please contact the school office.');
+
+  // The school's records decide which teachers are seen. The browser only sends the times.
+  const needed = visitsFor(child, settings.combined_slots);
+  if (!needed.length) throw new UserError(409, 'This child does not have a teacher set yet. Please contact the school office.');
 
   const choices = Array.isArray(body.appointments) ? (body.appointments as (Body | null)[]) : [];
   if (choices.length !== needed.length || !needed.every((n) => choices.some((c) => c?.subject === n.subject))) {
-    throw new UserError(409, 'Please choose your times again, as the teachers for these classes have changed.');
+    throw new UserError(409, 'Please choose your times again, as your child’s teachers have changed.');
   }
 
   const occupied = new Set<string>();
-  const appointments: ((typeof needed)[number] & { dayId: number; start: number; times: number[] })[] = [];
+  const appointments: (Visit & { dayId: number; start: number; times: number[] })[] = [];
   for (const need of needed) {
     const choice = choices.find((c) => c?.subject === need.subject)!;
     const dayId = integer(choice.dayId, 'a day');
@@ -122,13 +102,11 @@ export async function createBooking(body: Body): Promise<string> {
     appointments.push({ ...need, dayId, start, times });
   }
 
-  const token = crypto.randomUUID();
   try {
     await transaction(async (connection) => {
       const booking = await run(
-        `INSERT INTO bookings (token, child_name, is_class_id, i2a_class_id, parent_name, phone, email, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [token, childName, isClassId, i2aClassId, parentName, phone, email, notes],
+        'INSERT INTO bookings (child_id, parent_name, phone, notes) VALUES (?, ?, ?, ?)',
+        [childId, parent.name, parent.phone, notes],
         connection,
       );
       for (const a of appointments) {
@@ -139,8 +117,8 @@ export async function createBooking(body: Body): Promise<string> {
         );
         for (const time of a.times) {
           await run(
-            'INSERT INTO taken_slots (day_id, teacher_id, start_min, appointment_id, parent_key) VALUES (?, ?, ?, ?, ?)',
-            [a.dayId, a.teacherId, time, appointment.insertId, parentKey],
+            'INSERT INTO taken_slots (day_id, teacher_id, start_min, appointment_id, family_id) VALUES (?, ?, ?, ?, ?)',
+            [a.dayId, a.teacherId, time, appointment.insertId, parent.familyId],
             connection,
           );
         }
@@ -150,39 +128,23 @@ export async function createBooking(body: Body): Promise<string> {
     if (errorCode(error) !== 'ER_DUP_ENTRY') throw error;
     const message = (error as Error).message;
     if (message.includes('uq_child')) {
-      throw new UserError(
-        409,
-        'This child already has a booking. To change it, open your booking link and cancel it first, or contact the school office.',
-      );
+      throw new UserError(409, 'This child already has a booking. To change it, cancel it first.');
     }
-    if (message.includes('uq_parent_time')) {
+    if (message.includes('uq_family_time')) {
       throw new UserError(409, 'You already have another consultation at that time. Please choose a different time.');
     }
     throw new UserError(409, 'Sorry, that time has just been booked by someone else. Please choose another.');
   }
-  return token;
 }
 
-export async function getBooking(token: string) {
-  const [booking] = await q<{ id: number; child_name: string; parent_name: string }>(
-    'SELECT id, child_name, parent_name FROM bookings WHERE token = ?',
-    [token],
-  );
-  if (!booking) throw new UserError(404, 'This booking could not be found. It may have been cancelled.');
-  const appointments = await q(
-    `SELECT a.subject, a.start_min, a.slots, d.day, t.name AS teacher_name, t.room
-       FROM appointments a JOIN days d ON d.id = a.day_id JOIN teachers t ON t.id = a.teacher_id
-      WHERE a.booking_id = ? ORDER BY d.day, a.start_min`,
-    [booking.id],
-  );
-  return { childName: booking.child_name, parentName: booking.parent_name, appointments };
-}
-
-/** Cancelling removes the parent's details and frees their slots straight away. */
-export async function cancelBooking(by: { token: string } | { id: number }): Promise<void> {
+/** Cancelling frees the slots straight away. */
+export async function cancelBooking(by: { bookingId: number } | { childId: number; parent: Parent }): Promise<void> {
   const result =
-    'token' in by
-      ? await run('DELETE FROM bookings WHERE token = ?', [by.token])
-      : await run('DELETE FROM bookings WHERE id = ?', [by.id]);
+    'parent' in by
+      ? await run('DELETE b FROM bookings b JOIN children s ON s.id = b.child_id WHERE s.id = ? AND s.family_id = ?', [
+          by.childId,
+          by.parent.familyId,
+        ])
+      : await run('DELETE FROM bookings WHERE id = ?', [by.bookingId]);
   if (!result.affectedRows) throw new UserError(404, 'This booking could not be found. It may already be cancelled.');
 }

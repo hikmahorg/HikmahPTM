@@ -15,7 +15,7 @@ form.card, .stack { display: flex; flex-direction: column; gap: 16px; }
 
 .visit { display: flex; flex-direction: column; gap: 2px; }
 .visit strong { font-size: 17px; color: var(--green); }
-.linkbox { background: var(--cream); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13px; overflow-wrap: anywhere; }
+.digits { font-size: 28px; letter-spacing: 14px; text-align: center; min-height: 64px; }
 
 .plan { width: auto; min-width: 100%; }
 .plan th, .plan td { padding: 6px; border: 1px solid var(--line-soft); }
@@ -41,6 +41,14 @@ form.card, .stack { display: flex; flex-direction: column; gap: 16px; }
 .editor + .editor { border-top: 1px solid var(--line-soft); padding-top: 12px; }
 .editor .btn { flex: none; }
 .setup { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 20px; align-items: start; }
+dialog.wide { width: min(760px, calc(100% - 32px)); }
+.person { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line-soft); }
+.person > input, .person > select { min-height: 42px; font-size: 14px; }
+.problems { max-height: 180px; overflow: auto; margin: 0; padding-left: 18px; font-size: 13px; }
+.pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.pill.done { background: #e1f0e8; color: #155c3b; }
+.pill.todo { background: #fcefd8; color: #7a4206; }
+.pill.bad { background: #fbe3df; color: var(--bad); }
 dialog { border: 0; border-radius: 20px; padding: 22px; width: min(440px, calc(100% - 32px)); color: var(--text); }
 dialog::backdrop { background: rgba(20, 48, 31, .6); }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0; }

@@ -2,13 +2,17 @@ import { api, date, h, minutesOf, range, select, SUBJECTS, time } from './common
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('dialog');
-const VIEWS = { plan: 'Day plan', bookings: 'All bookings', setup: 'Setup' };
+const VIEWS = { plan: 'Day plan', bookings: 'All bookings', families: 'Families', setup: 'Setup' };
 
 let data;
 let view = 'plan';
 let dayId;
 let message = null; // { ok, text }
 const filter = { search: '', day: '', teacher: '' };
+const familyFilter = { search: '', status: '' };
+
+const OUTDATED = 'This child has left or changed teacher since booking, so this visit needs checking.';
+const classesOf = (a) => [a.is_class, a.i2a_class].filter(Boolean).join(', ');
 
 const brand = () =>
   h('div', { class: 'brand' }, h('img', { src: '/static/brand/tree.png', alt: '', width: 42, height: 31 }),
@@ -29,10 +33,11 @@ async function change(method, path, body, done) {
     message = done ? { ok: true, text: done } : null;
   } catch (error) {
     if (error.status === 401) return signIn(error.message);
-    // Drawing Setup again would throw away what was typed, so leave the form as it is.
-    if (view === 'setup') return alert(error.message);
+    // Drawing the page again would throw away what was typed, so leave the form as it is.
+    if (view === 'setup' || dialog.open) return alert(error.message);
     message = { ok: false, text: error.message };
   }
+  dialog.close();
   await load();
   render();
 }
@@ -61,7 +66,10 @@ function signIn(error) {
 
 // ---------------------------------------------------------------- Day plan
 
+const checkPill = (a) => (a.outdated ? h('span', { class: 'pill bad', title: OUTDATED }, 'Check') : null);
+
 function details(a) {
+  dialog.className = '';
   const others = data.appointments.filter((x) => x.booking_id === a.booking_id && x.id !== a.id);
   const row = (label, value) => value && [h('dt', {}, label), h('dd', {}, value)];
   dialog.replaceChildren(h('div', { class: 'stack' },
@@ -71,11 +79,11 @@ function details(a) {
       row('Teacher', [a.teacher_name, a.room].filter(Boolean).join(', ')),
       row('Subject', SUBJECTS[a.subject]),
       others.map((o) => row('Also', `${date(o.day, 'short')}, ${range(o.start_min, o.slots)} with ${o.teacher_name}`)),
-      row('Classes', `${a.is_class}, ${a.i2a_class}`),
-      row('Parent', a.parent_name),
+      row('Classes', classesOf(a)),
+      row('Booked by', a.parent_name),
       row('Mobile', h('a', { href: `tel:${a.phone.replace(/[^\d+]/g, '')}` }, a.phone)),
-      row('Email', a.email && h('a', { href: `mailto:${a.email}` }, a.email)),
       row('Note', a.notes)),
+    a.outdated ? h('p', { class: 'err' }, OUTDATED) : null,
     h('div', { class: 'actions' },
       h('button', { class: 'btn sm', onclick: () => dialog.close() }, 'Close'),
       h('button', {
@@ -93,7 +101,7 @@ function details(a) {
 function planView() {
   const day = data.days.find((d) => d.id === dayId);
   if (!day || !data.teachers.length) {
-    return [h('h1', {}, 'Day plan'), h('p', { class: 'note' }, 'Add your teachers, classes and consultation days in Setup first.')];
+    return [h('h1', {}, 'Day plan'), h('p', { class: 'note' }, 'Import your student list in Families, then add the consultation days in Setup.')];
   }
   const appointments = data.appointments.filter((a) => a.day_id === dayId);
   const at = new Map();
@@ -107,7 +115,7 @@ function planView() {
     if (a && a.start_min !== start) return null; // covered by the row above
     if (a) {
       return h('td', { rowspan: a.slots }, h('button', { class: `cell booked ${a.subject}`, onclick: () => details(a) },
-        h('b', {}, a.child_name), `${a.parent_name}${a.subject === 'both' ? '' : `, ${SUBJECTS[a.subject]}`}`));
+        h('b', {}, a.child_name), `${a.parent_name}${a.subject === 'both' ? '' : `, ${SUBJECTS[a.subject]}`}`, checkPill(a)));
     }
     const isBlocked = blocked.has(key);
     return h('td', {}, h('button', {
@@ -148,24 +156,26 @@ function planView() {
 function filtered() {
   const words = filter.search.toLowerCase().split(/\s+/).filter(Boolean);
   return data.appointments.filter((a) => {
-    const text = [a.child_name, a.parent_name, a.phone, a.phone.replace(/\s/g, ''), a.email, a.is_class, a.i2a_class].join(' ').toLowerCase();
+    const text = [a.child_name, a.parent_name, a.phone, a.phone.replace(/\s/g, ''), a.is_class, a.i2a_class].join(' ').toLowerCase();
     return (!filter.day || a.day_id === Number(filter.day)) && (!filter.teacher || a.teacher_id === Number(filter.teacher)) && words.every((w) => text.includes(w));
   });
 }
 
-function download() {
+function saveCsv(name, rows) {
   // A leading = + - or @ would run as a formula in Excel, so those cells are marked as text.
   const cell = (value) => `"${String(value).replace(/^[=+\-@]/, "'$&").replaceAll('"', '""')}"`;
-  const rows = [
-    ['Date', 'Start', 'Finish', 'Teacher', 'Room', 'Subject', 'Child', 'Islamic Studies class', 'Ilm to Amal class', 'Parent', 'Mobile', 'Email', 'Note'],
-    ...filtered().map((a) => [a.day, time(a.start_min), time(a.start_min + a.slots * 10), a.teacher_name, a.room, SUBJECTS[a.subject],
-      a.child_name, a.is_class, a.i2a_class, a.parent_name, a.phone, a.email, a.notes]),
-  ];
   // The byte order mark tells Excel the file is UTF-8, so names with accents open correctly.
   const url = URL.createObjectURL(new Blob(['\ufeff', rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
-  h('a', { href: url, download: 'consultations.csv' }).click();
+  h('a', { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+const download = () =>
+  saveCsv('consultations.csv', [
+    ['Date', 'Start', 'Finish', 'Teacher', 'Room', 'Subject', 'Child', 'Islamic Studies class', 'Ilm to Amal class', 'Booked by', 'Mobile', 'Note'],
+    ...filtered().map((a) => [a.day, time(a.start_min), time(a.start_min + a.slots * 10), a.teacher_name, a.room, SUBJECTS[a.subject],
+      a.child_name, a.is_class ?? '', a.i2a_class ?? '', a.parent_name, a.phone, a.notes]),
+  ]);
 
 function bookingRows() {
   const list = filtered();
@@ -174,7 +184,7 @@ function bookingRows() {
     h('td', { class: 'nowrap' }, h('strong', {}, range(a.start_min, a.slots)), h('div', { class: 'small muted' }, date(a.day, 'short'))),
     h('td', { class: 'nowrap' }, a.teacher_name, h('div', { class: 'small muted' }, a.room)),
     h('td', {}, SUBJECTS[a.subject]),
-    h('td', {}, a.child_name, h('div', { class: 'small muted' }, `${a.is_class}, ${a.i2a_class}`)),
+    h('td', {}, a.child_name, ' ', checkPill(a), h('div', { class: 'small muted' }, classesOf(a))),
     h('td', {}, a.parent_name, h('div', { class: 'small muted' }, a.phone)),
     h('td', { class: 'small' }, a.notes),
     h('td', { class: 'noprint' }, h('button', { class: 'btn sm sec', onclick: () => details(a) }, 'Open'))));
@@ -195,8 +205,164 @@ function bookingsView() {
       h('label', { class: 'field' }, 'Day', select({ onchange: update('day') }, [['', 'All days'], ...data.days.map((d) => [d.id, date(d.day, 'short')])], filter.day)),
       h('label', { class: 'field' }, 'Teacher', select({ onchange: update('teacher') }, [['', 'All teachers'], ...data.teachers.map((t) => [t.id, t.name])], filter.teacher))),
     h('div', { class: 'tablebox' }, h('table', {},
-      h('thead', {}, h('tr', {}, ['Time', 'Teacher', 'Subject', 'Child', 'Parent', 'Note'].map((t) => h('th', { scope: 'col' }, t)), h('th', { class: 'noprint' }))), body)),
+      h('thead', {}, h('tr', {}, ['Time', 'Teacher', 'Subject', 'Child', 'Booked by', 'Note'].map((t) => h('th', { scope: 'col' }, t)), h('th', { class: 'noprint' }))), body)),
   ];
+}
+
+// ---------------------------------------------------------------- Families
+
+const linkOf = (family) => `${location.origin}/#${family.token}`;
+const childName = (s) => `${s.first_name} ${s.last_name}`.trim();
+const waiting = (family) => family.children.filter((s) => !s.booked).length;
+const mobileOf = (k) => k.mobile || k.mobile2;
+
+function shownFamilies() {
+  const words = familyFilter.search.toLowerCase().split(/\s+/).filter(Boolean);
+  return data.families.filter((f) => {
+    const text = [...f.children.map(childName), ...f.contacts.flatMap((k) => [k.name, k.mobile, k.mobile.replace(' ', ''), k.email])].join(' ').toLowerCase();
+    const status = { '': true, waiting: waiting(f) > 0, booked: waiting(f) === 0, nomobile: !f.contacts.some(mobileOf) }[familyFilter.status];
+    return status && words.every((w) => text.includes(w));
+  });
+}
+
+function whatsApp(family, contact) {
+  const names = family.children.map((s) => s.first_name).join(' and ');
+  const text = `Assalamu alaikum ${contact.name},\n\nPlease book your parent consultation for ${names} here:\n${linkOf(family)}\n\nThis link is private to your family. It will ask for the last 4 digits of your mobile number.\n\nJazakAllah khair,\nHikmah`;
+  return h('a', {
+    class: 'btn sm sec', target: '_blank', rel: 'noopener',
+    href: `https://wa.me/44${mobileOf(contact).replace(/\D/g, '').slice(1)}?text=${encodeURIComponent(text)}`,
+  }, 'WhatsApp');
+}
+
+function familyRows() {
+  const list = shownFamilies();
+  if (!list.length) return [h('tr', {}, h('td', { colspan: 4, class: 'muted' }, data.families.length ? 'No families match.' : 'No families yet. Import your student list to begin.'))];
+  return list.map((f) => h('tr', {},
+    h('td', {}, f.children.map((s) => h('div', {}, childName(s), ' ', h('span', { class: `pill ${s.booked ? 'done' : 'todo'}` }, s.booked ? 'Booked' : 'Not booked')))),
+    h('td', {}, f.contacts.map((k) => h('div', { class: 'editor' }, h('span', {}, `${k.name} `, h('span', { class: 'small muted' }, mobileOf(k) || 'No mobile')), mobileOf(k) && whatsApp(f, k)))),
+    h('td', {}, h('button', {
+      class: 'btn sm sec',
+      onclick: async (event) => {
+        const button = event.currentTarget;
+        try {
+          await navigator.clipboard.writeText(linkOf(f));
+          button.textContent = 'Copied';
+        } catch {
+          prompt('Copy this link:', linkOf(f));
+        }
+      },
+    }, 'Copy link')),
+    h('td', {}, h('button', { class: 'btn sm sec', onclick: () => editFamily(f) }, 'Edit'))));
+}
+
+function familiesView() {
+  const body = h('tbody', {}, familyRows());
+  const update = (name) => (event) => {
+    familyFilter[name] = event.target.value;
+    body.replaceChildren(...familyRows());
+  };
+  const file = h('input', {
+    type: 'file', accept: '.csv,text/csv', hidden: true,
+    onchange: () => { checkList(file.files[0]); file.value = ''; },
+  });
+  const children = data.families.flatMap((f) => f.children);
+  return [
+    h('div', { class: 'head' },
+      h('div', {}, h('h1', {}, 'Families'), h('p', { class: 'muted' }, `${data.families.length} families, ${children.length} children, ${children.filter((s) => !s.booked).length} not booked yet`)),
+      h('div', { class: 'actions' }, file,
+        h('button', { class: 'btn sm', onclick: () => file.click() }, 'Import student list'),
+        h('button', { class: 'btn sm sec', onclick: () => editFamily() }, 'Add a family'),
+        h('button', {
+          class: 'btn sm sec',
+          onclick: () => saveCsv('family-links.csv', [['Children', 'Parent', 'Mobile', 'Email', 'Link'],
+            ...shownFamilies().flatMap((f) => f.contacts.map((k) => [f.children.map(childName).join(', '), k.name, mobileOf(k), k.email, linkOf(f)]))]),
+        }, 'Download links'))),
+    h('p', { class: 'note' }, 'Each family has its own link and sees only its own children. To open it, a parent enters the last 4 digits of a mobile number listed here.'),
+    h('div', { class: 'filters' },
+      h('label', { class: 'field' }, 'Search', h('input', { type: 'search', placeholder: 'Child, parent or phone', value: familyFilter.search, oninput: update('search') })),
+      h('label', { class: 'field' }, 'Show', select({ onchange: update('status') },
+        [['', 'All families'], ['waiting', 'Not booked yet'], ['booked', 'Fully booked'], ['nomobile', 'No mobile number']], familyFilter.status))),
+    h('div', { class: 'tablebox' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Children', 'Parents', 'Link', ''].map((t) => h('th', { scope: 'col' }, t)))), body)),
+  ];
+}
+
+async function checkList(file) {
+  if (!file) return;
+  // Excel on Windows can save CSV in an older encoding, which would garble accented names.
+  const bytes = await file.arrayBuffer();
+  let csv;
+  try {
+    csv = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    csv = new TextDecoder('windows-1252').decode(bytes);
+  }
+  let found;
+  try {
+    found = await api('POST', 'admin/import', { csv });
+  } catch (error) {
+    if (error.status === 401) return signIn(error.message);
+    return alert(error.message);
+  }
+  const noTeacher = found.classes.filter((c) => !c.teacher).map((c) => c.name);
+  const booked = found.leaving.filter((s) => s.booked).map((s) => s.name);
+  dialog.className = 'wide';
+  dialog.replaceChildren(h('div', { class: 'stack' },
+    h('h2', {}, 'Check before importing'),
+    h('p', {}, `${found.children} children in ${found.families} families and ${found.classes.length} classes. Nothing has changed yet.`),
+    noTeacher.length ? h('p', { class: 'note' }, `No teacher in the file for ${noTeacher.join(', ')}. Set one in Setup if they have none.`) : null,
+    found.leaving.length ? h('p', { class: 'note' }, `Not in this file, so they will be taken off the list: ${found.leaving.map((s) => s.name).join(', ')}.${booked.length ? ` Still booked: ${booked.join(', ')}.` : ''}`) : null,
+    found.problems.length ? h('div', {}, h('h3', {}, `To check (${found.problems.length})`), h('ul', { class: 'problems' }, found.problems.map((p) => h('li', {}, p)))) : null,
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn sm', onclick: () => change('POST', 'import', { csv, apply: true }, 'The student list is imported.') }, 'Import'),
+      h('button', { class: 'btn sm sec', onclick: () => dialog.close() }, 'Cancel'))));
+  dialog.showModal();
+}
+
+function editFamily(family) {
+  const line = (fields, removable) => {
+    const row = h('div', { class: 'person' }, fields, removable && h('button', { type: 'button', class: 'btn sm danger', onclick: () => row.remove() }, 'Remove'));
+    return row;
+  };
+  const box = (label, name, value, props = {}) => h('input', { placeholder: label, 'aria-label': label, name, value: value ?? '', maxlength: 80, ...props });
+  const classBox = (subject, name, value) => select({ name, 'aria-label': `${SUBJECTS[subject]} class` },
+    [['', `No ${SUBJECTS[subject]} class`], ...data.classes.filter((c) => c.subject === subject).map((c) => [c.id, c.name])], value);
+  const parentLine = (k) => line([box('Name', 'name', k?.name, { required: true }), box('Mobile', 'mobile', k?.mobile, { type: 'tel' }),
+    box('Second mobile', 'mobile2', k?.mobile2, { type: 'tel' }), box('Email', 'email', k?.email, { type: 'email', maxlength: 120 })], true);
+  const childLine = (s) => {
+    const row = line([box('First name', 'firstName', s?.first_name, { required: true }), box('Surname', 'lastName', s?.last_name),
+      box('School ID', 'schoolId', s?.school_id, { maxlength: 60 }), classBox('is', 'isClassId', s?.is_class_id), classBox('i2a', 'i2aClassId', s?.i2a_class_id)], true);
+    if (s) row.dataset.id = s.id;
+    return row;
+  };
+  const parents = h('div', { class: 'stack' }, family ? family.contacts.map(parentLine) : parentLine());
+  const children = h('div', { class: 'stack' }, family ? family.children.map(childLine) : childLine());
+  const read = (list) => [...list.children].map((row) => ({
+    ...Object.fromEntries([...row.querySelectorAll('[name]')].map((field) =>
+      [field.name, field.tagName === 'SELECT' ? (field.value ? Number(field.value) : null) : field.value])),
+    id: row.dataset.id ? Number(row.dataset.id) : undefined,
+  }));
+  dialog.className = 'wide';
+  dialog.replaceChildren(h('form', {
+    class: 'stack',
+    onsubmit: (event) => {
+      event.preventDefault();
+      change('POST', 'families', { id: family?.id, contacts: read(parents), children: read(children) }, 'Family saved.');
+    },
+  },
+    h('h2', {}, family ? 'Edit family' : 'Add a family'),
+    h('p', { class: 'small muted' }, 'The next student list import replaces these details for children with a school ID, so update the spreadsheet too.'),
+    h('h3', {}, 'Parents'), parents,
+    h('div', {}, h('button', { type: 'button', class: 'btn sm sec', onclick: () => parents.append(parentLine()) }, 'Add a parent')),
+    h('h3', {}, 'Children'), children,
+    h('div', {}, h('button', { type: 'button', class: 'btn sm sec', onclick: () => children.append(childLine()) }, 'Add a child')),
+    h('div', { class: 'actions' }, h('button', { class: 'btn sm' }, 'Save'), h('button', { type: 'button', class: 'btn sm sec', onclick: () => dialog.close() }, 'Close'),
+      family && h('button', {
+        type: 'button', class: 'btn sm danger',
+        onclick: () => confirm('Replace this family’s link? The old one stops working at once, so you will need to send the new one.')
+          && change('POST', 'links', { familyId: family.id }, 'The family has a new link.'),
+      }, 'Replace link'))));
+  dialog.showModal();
 }
 
 // ---------------------------------------------------------------- Setup
@@ -226,8 +392,8 @@ function teacherEditor(teacher) {
 
 function classEditor(subject, item) {
   const name = h('input', { required: true, maxlength: 60, placeholder: 'Class name', 'aria-label': 'Class name', value: item?.name ?? '' });
-  const teacher = select({ required: true, 'aria-label': 'Teacher' }, [['', 'Teacher'], ...data.teachers.map((t) => [t.id, t.name])], item?.teacher_id);
-  return editor('classes', item, 'Class', [name, teacher], () => ({ subject, name: name.value, teacherId: Number(teacher.value) }));
+  const teacher = select({ 'aria-label': 'Teacher' }, [['', 'No teacher yet'], ...data.teachers.map((t) => [t.id, t.name])], item?.teacher_id);
+  return editor('classes', item, 'Class', [name, teacher], () => ({ subject, name: name.value, teacherId: teacher.value ? Number(teacher.value) : null }));
 }
 
 function dayEditor(item) {
@@ -247,7 +413,7 @@ function setupView() {
   return [
     h('h1', {}, 'Setup'),
     h('div', { class: 'setup' },
-      card('Booking', `Send parents this link: ${location.origin}`,
+      card('Booking', 'Each family’s own link is in Families.',
         h('form', {
           class: 'stack',
           onsubmit: (event) => {
@@ -259,7 +425,7 @@ function setupView() {
           h('label', { class: 'field' }, 'Booking', open),
           h('label', { class: 'field' }, 'Visit length when one teacher takes both subjects', combined, h('small', {}, 'Bookings already made keep their length.')),
           h('button', { class: 'btn sm' }, 'Save settings'))),
-      card('Consultation days', 'Date, start and finish. Times are split into 10-minute slots.', data.days.map((d) => dayEditor(d)), dayEditor()),
+      card('Consultation days', 'Date, start and finish. Times are split into 10-minute slots. Removing a day that has passed clears its bookings.', data.days.map((d) => dayEditor(d)), dayEditor()),
       card('Teachers', 'The room is shown to parents who have booked.', data.teachers.map((t) => teacherEditor(t)), teacherEditor()),
       card('Islamic Studies classes', 'A new teacher applies to new bookings only.', classes('is')),
       card('Ilm to Amal classes', 'A new teacher applies to new bookings only.', classes('i2a'))),
@@ -269,7 +435,7 @@ function setupView() {
 // ---------------------------------------------------------------- Page
 
 function render() {
-  const content = { plan: planView, bookings: bookingsView, setup: setupView }[view]();
+  const content = { plan: planView, bookings: bookingsView, families: familiesView, setup: setupView }[view]();
   // Drawing the plan again would otherwise jump back to the first teacher.
   const scrolled = app.querySelector('.tablebox')?.scrollLeft ?? 0;
   app.replaceChildren(h('div', { class: 'admin' },
