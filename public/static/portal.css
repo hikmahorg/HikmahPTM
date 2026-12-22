@@ -1,0 +1,64 @@
+/* What only the consultation portal has: the slot picker and the day plan. */
+.two { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; }
+form.card, .stack { display: flex; flex-direction: column; gap: 16px; }
+.hello { display: flex; flex-direction: column; gap: 8px; }
+
+.slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+.slot { min-height: 54px; padding: 4px; border: 1.5px solid var(--line-input); border-radius: 12px; background: #fff; color: var(--text); font: inherit; font-weight: 600; line-height: 1.25; cursor: pointer; }
+.slot span { display: block; font-size: 11px; font-weight: 500; }
+.slot:hover { border-color: var(--green); }
+.slot[aria-pressed="true"] { background: var(--green); border-color: var(--green); color: #fff; }
+.slot:disabled { cursor: not-allowed; border-color: transparent; }
+.slot.booked { background: #dfe1df; color: #626b66; }
+.slot.booked b { text-decoration: line-through; font-weight: 600; }
+.slot.unfit { background: transparent; border: 1.5px dashed #cfcfc6; color: #626b66; }
+
+.visit { display: flex; flex-direction: column; gap: 2px; }
+.visit strong { font-size: 17px; color: var(--green); }
+.linkbox { background: var(--cream); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13px; overflow-wrap: anywhere; }
+
+.plan { width: auto; min-width: 100%; }
+.plan th, .plan td { padding: 6px; border: 1px solid var(--line-soft); }
+.plan thead th { padding: 10px; text-transform: none; letter-spacing: 0; font-size: 14px; color: var(--green); }
+.plan thead th small { display: block; font-weight: 400; color: var(--muted); }
+.plan tbody th, .plan thead th:first-child { position: sticky; left: 0; z-index: 1; width: 64px; color: var(--text); font-size: 13px; }
+.plan td { min-width: 150px; height: 46px; }
+.cell { width: 100%; height: 100%; min-height: 40px; border: 0; border-radius: 9px; padding: 6px 10px; background: none; color: #6b766f; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.cell:hover { background: var(--cream); }
+.cell.blocked { background: repeating-linear-gradient(135deg, #e9e9e4 0 6px, #f3f3ef 6px 12px); color: #4f5853; }
+.cell.booked { background: var(--sand); color: var(--text); border-left: 4px solid var(--gold); }
+.cell.booked.both { background: #e1f0e8; border-left-color: var(--green); }
+.cell.booked b { display: block; font-size: 14px; }
+.key { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; color: var(--muted); }
+.key i { display: inline-block; width: 14px; height: 14px; border-radius: 4px; margin-right: 6px; vertical-align: -2px; background: var(--sand); border-left: 4px solid var(--gold); }
+.key .both { background: #e1f0e8; border-left-color: var(--green); }
+.key .blocked { background: #e3e3dd; border: 0; }
+
+.nowrap { white-space: nowrap; }
+.filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.editor { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.editor > input, .editor > select { flex: 1 1 96px; width: auto; min-width: 0; min-height: 42px; font-size: 14px; }
+.editor + .editor { border-top: 1px solid var(--line-soft); padding-top: 12px; }
+.editor .btn { flex: none; }
+.setup { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 20px; align-items: start; }
+dialog { border: 0; border-radius: 20px; padding: 22px; width: min(440px, calc(100% - 32px)); color: var(--text); }
+dialog::backdrop { background: rgba(20, 48, 31, .6); }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0; }
+dt { color: var(--muted); }
+dd { margin: 0; overflow-wrap: anywhere; }
+
+@media print {
+  @page { size: A4 landscape; margin: 10mm; }
+  .noprint, .side { display: none !important; }
+  body { background: #fff; font-size: 11px; }
+  .main, .wrap { padding: 0; min-height: 0; }
+  .tablebox { border: 0; overflow: visible; }
+  .plan { width: 100%; }
+  .plan td { min-width: 0; height: auto; }
+  .plan tbody th, .plan thead th:first-child { position: static; }
+  .cell { min-height: 0; padding: 2px 6px; }
+  .cell.free { visibility: hidden; }
+  td, th { padding: 5px 8px; }
+  tr { break-inside: avoid; }
+  * { print-color-adjust: exact; }
+}
