@@ -1,15 +1,9 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
-import mysql from 'mysql2/promise';
-
-// These tests empty the database they run on, so they only ever use one of their own.
-const url = new URL(Bun.env.TEST_MYSQL_URL || 'mysql://root@127.0.0.1:3306/consultations_test');
-if (!url.pathname.endsWith('_test')) throw new Error('TEST_MYSQL_URL must name a database ending in _test.');
-Bun.env.MYSQL_URL = url.href;
-Bun.env.ADMIN_PASSWORD = 'test-password';
-
-const { app } = await import('../src/app');
-const { migrate, pool, q, run } = await import('../src/db');
-const { parseCsv } = await import('../src/roster');
+import { applyD1Migrations } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
+import { beforeAll, beforeEach, expect, test } from 'vitest';
+import app from '../src/app';
+import { q, run } from '../src/db';
+import { parseCsv } from '../src/roster';
 
 const SHARED = 1;
 const ISLAMIC = 2;
@@ -23,7 +17,7 @@ async function call(method: string, path: string, body?: unknown, cookie = '') {
     headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), Cookie: cookie },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { status: response.status, data: await response.json(), cookie: response.headers.get('Set-Cookie')?.split(';')[0] ?? '' };
+  return { status: response.status, data: (await response.json()) as any, cookie: response.headers.get('Set-Cookie')?.split(';')[0] ?? '' };
 }
 
 const FAMILIES = 24;
@@ -51,17 +45,10 @@ const book = (family: number, shared: boolean, times: number[], extra: object = 
 const signIn = async () => (await call('POST', '/api/admin/login', { password: 'test-password' })).cookie;
 const taken = () => q('SELECT day_id, teacher_id, start_min FROM taken_slots ORDER BY teacher_id, start_min');
 
-beforeAll(async () => {
-  const server = await mysql.createConnection({ uri: new URL('/', url).href });
-  await server.query(`DROP DATABASE IF EXISTS \`${url.pathname.slice(1)}\``);
-  await server.query(`CREATE DATABASE \`${url.pathname.slice(1)}\``);
-  await server.end();
-  await migrate();
-});
-afterAll(() => pool.end());
+beforeAll(() => applyD1Migrations(env.DB, env.TEST_MIGRATIONS));
 
 beforeEach(async () => {
-  for (const table of ['bookings', 'taken_slots', 'children', 'families', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
+  for (const table of ['login_failures', 'bookings', 'taken_slots', 'children', 'families', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
   await run("UPDATE settings SET title = 'Parent Consultations', booking_open = 1, combined_slots = 2");
   await run("INSERT INTO teachers (id, name, room) VALUES (1, 'Shared', 'R1'), (2, 'Islamic', 'R2'), (3, 'Ilm', 'R3')");
   await run("INSERT INTO classes (id, name, subject, teacher_id) VALUES (1, 'A', 'is', 1), (2, 'A', 'i2a', 1), (3, 'B', 'is', 2), (4, 'B', 'i2a', 3)");
@@ -247,6 +234,10 @@ test('importing the student list is checked first, then groups brothers and sist
   const khan = data.families.find((f: { children: unknown[] }) => f.children.length === 2);
   expect(khan.contacts.map((k: { mobile: string }) => k.mobile)).toEqual(['07700 900101', '07700 900102']);
   expect(data.classes.map((c: { name: string }) => c.name)).toEqual(expect.arrayContaining(['IS1', 'I2A 7']));
+  expect(await q("SELECT s.first_name, i.name AS is_class, ti.name AS is_teacher, m.name AS i2a_class, tm.name AS i2a_teacher FROM children s JOIN classes i ON i.id = s.is_class_id JOIN teachers ti ON ti.id = i.teacher_id LEFT JOIN classes m ON m.id = s.i2a_class_id LEFT JOIN teachers tm ON tm.id = m.teacher_id WHERE s.school_id IN ('10', '12') ORDER BY s.school_id")).toEqual([
+    { first_name: 'Aisha', is_class: 'IS1', is_teacher: 'Teacher X', i2a_class: 'I2A 7', i2a_teacher: 'Teacher Y' },
+    { first_name: 'Zoë "Zo"', is_class: 'IS1', is_teacher: 'Teacher X', i2a_class: null, i2a_teacher: null },
+  ]);
   expect((await call('POST', '/api/family/signin', { token: khan.token, digits: '0102' })).status).toBe(200);
   // Children who left can no longer be seen or booked by their parents.
   expect((await call('GET', '/api/family', undefined, cookies[1])).data.children).toHaveLength(0);
@@ -262,6 +253,14 @@ test('importing again keeps links, bookings and children, and follows changed de
   expect(await q("SELECT s.id, f.token FROM children s JOIN families f ON f.id = s.family_id WHERE school_id = '10' AND first_name = 'Aishah'")).toEqual(before);
   expect(await q('SELECT id FROM children WHERE active = 1')).toHaveLength(3);
   expect((await call('POST', '/api/admin/import', { csv: 'a,b\n1,2' }, cookie)).status).toBe(400);
+});
+
+test('a whole school can be imported in one go', async () => {
+  const rows = Array.from({ length: 1000 }, (_, n) => `L${n},Child${n},Family${n >> 1},"IS${n % 20}, I2A ${n % 20}","T A${'abcdefghij'[n % 10]}, T B${'abcdefghij'[n % 10]}",Parent ${n >> 1},p${n >> 1}@example.com,07700 90${String(n >> 1).padStart(4, '0')}`);
+  const csv = ['ID,Name,Surname,Classes,Teachers,Contact 1,C1 Email,C1 Mob', ...rows].join('\n');
+  const result = await call('POST', '/api/admin/import', { csv, apply: true }, await signIn());
+  expect(result.data).toMatchObject({ children: 1000, families: 500, problems: [] });
+  expect(await q('SELECT COUNT(*) AS n FROM contacts k JOIN children s ON s.family_id = k.family_id WHERE s.active = 1')).toEqual([{ n: 1000 }]);
 });
 
 test('the office can add and edit a family by hand', async () => {
@@ -335,13 +334,35 @@ test('setup changes that would strand a booking are refused', async () => {
   expect((await post('classes', { name: 'C', subject: 'is', teacherId: 999 })).status).toBe(409);
 });
 
-test('repeated wrong passwords are locked out', async () => {
-  const attempt = () =>
-    app.request('/api/admin/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Real-IP': '203.0.113.9' },
-      body: '{"password":"wrong"}',
-    });
-  for (let i = 0; i < 10; i++) expect((await attempt()).status).toBe(401);
-  expect((await attempt()).status).toBe(429);
+test('shortening a day clears the breaks that no longer fit in it', async () => {
+  const cookie = await signIn();
+  for (const start of [600, 650]) await call('POST', '/api/admin/blocks', { dayId: DAY, teacherId: SHARED, start, blocked: true }, cookie);
+  const save = (id: number) => call('POST', '/api/admin/days', { id, day: '2099-01-04', start: 600, end: 650 }, cookie);
+  expect((await save(DAY)).status).toBe(200);
+  expect(await taken()).toEqual([{ day_id: DAY, teacher_id: SHARED, start_min: 600 }]);
+  expect((await save(99)).status).toBe(404);
+});
+
+test('sign-in cookies are only sent over https on the real site', async () => {
+  const response = await app.request('https://bookings.example.com/api/family/signin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: tokenOf(1), digits: digitsOf(1) }),
+  });
+  expect(response.headers.get('Set-Cookie')).toMatch(/; Secure/);
+});
+
+test('repeated wrong passwords are locked out, even when sent all at once', async () => {
+  const attempt = async (password: string, ip = '203.0.113.9') =>
+    (
+      await app.request('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+        body: JSON.stringify({ password }),
+      })
+    ).status;
+  const statuses = await Promise.all(Array.from({ length: 15 }, () => attempt('wrong')));
+  expect(statuses.filter((status) => status === 401)).toHaveLength(10);
+  expect(await attempt('test-password')).toBe(429);
+  expect(await attempt('test-password', '203.0.113.10')).toBe(200);
 });

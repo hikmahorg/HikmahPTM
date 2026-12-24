@@ -30,26 +30,36 @@ The import takes the same CSV file as the attendance portal, with the columns ID
 
 ## Running it
 
-It uses [Bun](https://bun.sh), Hono and MySQL 8.
+It runs on Cloudflare: a Worker for the API, the pages in `public/` as static files, and a D1 database. You need Node 22.19 or newer to run it on your own computer.
 
 ```sh
-bun install
-cp .env.example .env    # then edit it
-bun run sample          # optional: made-up families and days, prints their links
-bun run dev             # http://localhost:3000
+npm install
+cp .dev.vars.example .dev.vars    # sets the admin password for your computer only
+npm run dev                       # http://localhost:3000
 ```
 
-`bun test` needs a MySQL server. It empties and uses its own database, `consultations_test` (change it with `TEST_MYSQL_URL`).
+This uses a database on your computer, never the live one. To try it out, open `/admin`, import `sample-list.csv` (made-up families) in Families, and add a day in Setup.
 
-## Putting it live on Railway
+`npm test` runs the tests in Cloudflare's own runtime with a throwaway database. `npm run check` checks the types.
 
-1. In Railway, create a project with a MySQL database, then add this repository as a service.
-2. Give the service two variables: `MYSQL_URL` set to `${{MySQL.MYSQL_URL}}`, and `ADMIN_PASSWORD` set to a long password.
-3. Under Settings, Networking, generate a domain.
-4. Open `/admin`. Import the student list in Families, then add rooms and days in Setup.
-5. Check a few families, then send the links from Families.
+## Putting it live on Cloudflare
 
-Give it its own database, not the one another portal uses. Database changes in `migrations/` run by themselves on startup; add a new numbered file rather than editing one that has run.
+Children's details are stored in the database, so it must be locked to the EU. That can only be chosen when the database is created.
+
+1. In the Cloudflare dashboard, open **Storage & databases, D1** and select **Create Database**. Name it `parent-consultations`. Under **Data location**, select **Specify jurisdiction** and choose the **European Union**.
+2. Copy the database's ID into `database_id` in `wrangler.jsonc`. The ID is not a secret.
+3. Run `npx wrangler login`, then `npm run deploy`. This sets up the tables and publishes the site.
+4. Run `npx wrangler secret put ADMIN_PASSWORD` and enter a long password.
+5. In the dashboard, open the Worker, then **Settings, Domains & Routes, Add, Custom Domain**, and enter the address for the portal. In the domain's **SSL/TLS, Edge Certificates**, turn on **Always Use HTTPS**.
+6. Open `/admin` on that address. Import the student list in Families, then add rooms and days in Setup.
+7. Check a few families, then send the links from Families.
+
+Run `npm run deploy` again after any change. New database changes go in a new numbered file in `migrations/`; never edit one that has already run.
+
+Two things to know:
+
+- The lock covers where the database runs and is stored. The Worker itself runs in the Cloudflare location nearest each visitor and stores nothing.
+- Cloudflare's free plan allows 10 ms of computing time per request, which importing a whole school may go over. The Workers Paid plan removes that limit.
 
 ## Changing the look
 

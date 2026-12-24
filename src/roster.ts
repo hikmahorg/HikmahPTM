@@ -1,8 +1,7 @@
 // The school's list of families: imported from the student list, or edited one family at a time.
-import type { PoolConnection } from 'mysql2/promise';
 import { guarded } from './admin';
 import type { Subject } from './bookings';
-import { q, run, transaction } from './db';
+import { batch, q, run, sql } from './db';
 import { type Body, integer, text, UserError } from './input';
 import { ukPhone } from './phone';
 
@@ -160,84 +159,32 @@ function readList(csv: string) {
   return { families: [...families.values()], classes: classList, problems, schoolIds: seen };
 }
 
-async function saveContacts(familyId: number, contacts: Contact[], connection: PoolConnection): Promise<void> {
-  await run('DELETE FROM contacts WHERE family_id = ?', [familyId], connection);
-  for (const [index, k] of contacts.entries()) {
-    await run(
-      'INSERT INTO contacts (family_id, position, name, mobile, mobile2, email) VALUES (?, ?, ?, ?, ?, ?)',
-      [familyId, index + 1, k.name, k.mobile, k.mobile2, k.email],
-      connection,
-    );
-  }
+/** Replaces each family's contacts. Lists go to the database as one JSON value each, so a whole school is a few statements. */
+function saveContacts(families: { token: string; contacts: Contact[] }[]): D1PreparedStatement[] {
+  const rows = families.flatMap(({ token, contacts }) => contacts.map((k, index) => ({ ...k, token, position: index + 1 })));
+  return [
+    sql('DELETE FROM contacts WHERE family_id IN (SELECT id FROM families WHERE token IN (SELECT value FROM json_each(?)))', [
+      JSON.stringify(families.map((family) => family.token)),
+    ]),
+    sql(
+      `INSERT INTO contacts (family_id, position, name, mobile, mobile2, email)
+       SELECT f.id, j.value ->> 'position', j.value ->> 'name', j.value ->> 'mobile', j.value ->> 'mobile2', j.value ->> 'email'
+         FROM json_each(?) j JOIN families f ON f.token = j.value ->> 'token'`,
+      [JSON.stringify(rows)],
+    ),
+  ];
 }
-
-const addFamily = async (connection: PoolConnection) =>
-  (await run('INSERT INTO families (token) VALUES (?)', [crypto.randomUUID()], connection)).insertId;
 
 /** Checks a student list and, when asked to apply it, brings families, children and classes up to date with it. */
 export async function importList(body: Body) {
   if (typeof body.csv !== 'string') throw new UserError(400, 'Please choose a file.');
   const list = readList(body.csv);
   const current = await q<{ id: number; school_id: string; name: string; booked: number }>(
-    `SELECT s.id, s.school_id, CONCAT(s.first_name, ' ', s.last_name) AS name, b.id IS NOT NULL AS booked
+    `SELECT s.id, s.school_id, s.first_name || ' ' || s.last_name AS name, b.id IS NOT NULL AS booked
        FROM children s LEFT JOIN bookings b ON b.child_id = s.id WHERE s.active = 1 AND s.school_id IS NOT NULL`,
   );
   const leaving = current.filter((child) => !list.schoolIds.has(child.school_id));
-
-  if (body.apply === true) {
-    await transaction(async (connection) => {
-      const teacherIds = new Map(
-        (await q<{ id: number; name: string }>('SELECT id, name FROM teachers', [], connection)).map((t) => [letters(t.name), t.id]),
-      );
-      const classIds = new Map<string, number>();
-      for (const { name, subject, teacher } of list.classes) {
-        if (teacher && !teacherIds.has(letters(teacher))) {
-          teacherIds.set(letters(teacher), (await run('INSERT INTO teachers (name) VALUES (?)', [teacher], connection)).insertId);
-        }
-        // A class with no teacher in the file keeps the one it already has.
-        await run(
-          `INSERT INTO classes (name, subject, teacher_id) VALUES (?, ?, ?)
-           ON DUPLICATE KEY UPDATE teacher_id = COALESCE(VALUES(teacher_id), teacher_id)`,
-          [name, subject, teacherIds.get(letters(teacher)) ?? null],
-          connection,
-        );
-        const [{ id }] = await q<{ id: number }>('SELECT id FROM classes WHERE subject = ? AND name = ?', [subject, name], connection);
-        classIds.set(name, id);
-      }
-
-      const known = new Map(
-        (await q<{ school_id: string; family_id: number }>('SELECT school_id, family_id FROM children WHERE school_id IS NOT NULL', [], connection)).map(
-          (child) => [child.school_id, child.family_id],
-        ),
-      );
-      const used = new Set<number>();
-      for (const family of list.families) {
-        // A family is recognised by its children, so its link still works after the parents' details change.
-        const familyId =
-          family.children.map((child) => known.get(child.schoolId)).find((id) => id !== undefined && !used.has(id)) ??
-          (await addFamily(connection));
-        used.add(familyId);
-        await saveContacts(familyId, family.contacts, connection);
-        for (const child of family.children) {
-          await run(
-            `INSERT INTO children (school_id, first_name, last_name, family_id, is_class_id, i2a_class_id) VALUES (?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE first_name = VALUES(first_name), last_name = VALUES(last_name), family_id = VALUES(family_id),
-               is_class_id = VALUES(is_class_id), i2a_class_id = VALUES(i2a_class_id), active = 1`,
-            [
-              child.schoolId,
-              child.first,
-              child.last,
-              familyId,
-              classIds.get(child.classes.is ?? '') ?? null,
-              classIds.get(child.classes.i2a ?? '') ?? null,
-            ],
-            connection,
-          );
-        }
-      }
-      for (const child of leaving) await run('UPDATE children SET active = 0 WHERE id = ?', [child.id], connection);
-    });
-  }
+  if (body.apply === true) await applyList(list, leaving.map((child) => child.id));
   return {
     children: list.schoolIds.size,
     families: list.families.length,
@@ -245,6 +192,60 @@ export async function importList(body: Body) {
     problems: list.problems,
     leaving: leaving.map((child) => ({ name: child.name, booked: child.booked === 1 })),
   };
+}
+
+async function applyList(list: ReturnType<typeof readList>, leaving: number[]): Promise<void> {
+  const [teachers, known] = await batch<[{ name: string }, { school_id: string; token: string }]>([
+    sql('SELECT name FROM teachers'),
+    sql('SELECT s.school_id, f.token FROM children s JOIN families f ON f.id = s.family_id WHERE s.school_id IS NOT NULL'),
+  ]);
+
+  // One teacher typed slightly differently is still one teacher.
+  const teacherNames = new Map(teachers.map((t) => [letters(t.name), t.name]));
+  const newTeachers: string[] = [];
+  const classes = list.classes.map(({ name, subject, teacher }) => {
+    if (teacher && !teacherNames.has(letters(teacher))) {
+      teacherNames.set(letters(teacher), teacher);
+      newTeachers.push(teacher);
+    }
+    return { name, subject, teacher: teacherNames.get(letters(teacher)) ?? null };
+  });
+
+  // A family is recognised by its children, so its link still works after the parents' details change.
+  const tokens = new Map(known.map((child) => [child.school_id, child.token]));
+  const used = new Set<string>();
+  const newTokens: string[] = [];
+  const families = list.families.map((family) => {
+    let token = family.children.map((child) => tokens.get(child.schoolId)).find((value) => value !== undefined && !used.has(value));
+    if (!token) newTokens.push((token = crypto.randomUUID()));
+    used.add(token);
+    return { ...family, token };
+  });
+  const children = families.flatMap(({ token, children }) => children.map((child) => ({ ...child, token })));
+
+  await batch([
+    sql('INSERT INTO teachers (name) SELECT value FROM json_each(?)', [JSON.stringify(newTeachers)]),
+    // A class with no teacher in the file keeps the one it already has.
+    sql(
+      `INSERT INTO classes (name, subject, teacher_id)
+       SELECT j.value ->> 'name', j.value ->> 'subject', (SELECT id FROM teachers WHERE name = j.value ->> 'teacher') FROM json_each(?) j WHERE true
+       ON CONFLICT (subject, name) DO UPDATE SET teacher_id = COALESCE(excluded.teacher_id, teacher_id)`,
+      [JSON.stringify(classes)],
+    ),
+    sql('INSERT INTO families (token) SELECT value FROM json_each(?)', [JSON.stringify(newTokens)]),
+    ...saveContacts(families),
+    sql(
+      `INSERT INTO children (school_id, first_name, last_name, family_id, is_class_id, i2a_class_id)
+       SELECT j.value ->> 'schoolId', j.value ->> 'first', j.value ->> 'last', (SELECT id FROM families WHERE token = j.value ->> 'token'),
+              (SELECT id FROM classes WHERE subject = 'is' AND name = j.value ->> '$.classes.is'),
+              (SELECT id FROM classes WHERE subject = 'i2a' AND name = j.value ->> '$.classes.i2a')
+         FROM json_each(?) j WHERE true
+       ON CONFLICT (school_id) DO UPDATE SET first_name = excluded.first_name, last_name = excluded.last_name, family_id = excluded.family_id,
+         is_class_id = excluded.is_class_id, i2a_class_id = excluded.i2a_class_id, active = 1`,
+      [JSON.stringify(children)],
+    ),
+    sql('UPDATE children SET active = 0 WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify(leaving)]),
+  ]);
 }
 
 function listOf(value: unknown): Body[] {
@@ -276,44 +277,50 @@ export async function saveFamily(body: Body): Promise<void> {
   if (!contacts.some((k) => k.mobile || k.mobile2)) throw new UserError(400, 'Please add a mobile number, as a parent needs it to open their link.');
   if (!children.length) throw new UserError(400, 'Please add at least one child.');
 
-  await guarded(
-    transaction(async (connection) => {
-      const familyId = body.id === undefined ? await addFamily(connection) : integer(body.id, 'a family');
-      const own = await q<{ id: number; first_name: string; booked: number }>(
-        `SELECT s.id, s.first_name, b.id IS NOT NULL AS booked FROM children s LEFT JOIN bookings b ON b.child_id = s.id
-          WHERE s.family_id = ? AND s.active = 1`,
-        [familyId],
-        connection,
-      );
-      if (children.some((s) => s.id !== null && !own.some((o) => o.id === s.id))) {
-        throw new UserError(409, 'This family has changed. Please refresh the page.');
-      }
-      for (const gone of own.filter((o) => !children.some((s) => s.id === o.id))) {
-        if (gone.booked) throw new UserError(409, `${gone.first_name} still has a booking. Cancel it first.`);
-        await run('UPDATE children SET active = 0 WHERE id = ?', [gone.id], connection);
-      }
-      await saveContacts(familyId, contacts, connection);
-      for (const s of children) {
+  const id = body.id === undefined ? null : integer(body.id, 'a family');
+  const [[family], own] = await batch<[{ token: string }, { id: number; first_name: string; booked: number }]>([
+    sql('SELECT token FROM families WHERE id = ?', [id]),
+    sql(
+      `SELECT s.id, s.first_name, b.id IS NOT NULL AS booked FROM children s LEFT JOIN bookings b ON b.child_id = s.id
+        WHERE s.family_id = ? AND s.active = 1`,
+      [id],
+    ),
+  ]);
+  if ((id !== null && !family) || children.some((s) => s.id !== null && !own.some((o) => o.id === s.id))) {
+    throw new UserError(409, 'This family has changed. Please refresh the page.');
+  }
+  const gone = own.filter((o) => !children.some((s) => s.id === o.id));
+  const booked = gone.find((o) => o.booked);
+  if (booked) throw new UserError(409, `${booked.first_name} still has a booking. Cancel it first.`);
+
+  const token = family?.token ?? crypto.randomUUID();
+  const statements = [
+    ...(family ? [] : [sql('INSERT INTO families (token) VALUES (?)', [token])]),
+    ...gone.map((o) => sql('UPDATE children SET active = 0 WHERE id = ?', [o.id])),
+    ...saveContacts([{ token, contacts }]),
+  ];
+  for (const s of children) {
+    const values = [s.schoolId, s.first, s.last, s.isClass, s.i2aClass];
+    if (s.id === null) {
+      statements.push(
         // A child who left keeps their school ID, so let go of it if they are being added back.
-        if (s.id === null) await run('UPDATE children SET school_id = NULL WHERE school_id = ? AND active = 0', [s.schoolId], connection);
-        const values = [s.schoolId, s.first, s.last, s.isClass, s.i2aClass];
-        if (s.id === null) {
-          await run(
-            'INSERT INTO children (school_id, first_name, last_name, is_class_id, i2a_class_id, family_id) VALUES (?, ?, ?, ?, ?, ?)',
-            [...values, familyId],
-            connection,
-          );
-        } else {
-          await run(
-            'UPDATE children SET school_id = ?, first_name = ?, last_name = ?, is_class_id = ?, i2a_class_id = ? WHERE id = ?',
-            [...values, s.id],
-            connection,
-          );
-        }
-      }
-    }),
-    { duplicate: 'Another child already has that school ID.', missing: 'That class or family no longer exists. Please refresh the page.' },
-  );
+        sql('UPDATE children SET school_id = NULL WHERE school_id = ? AND active = 0', [s.schoolId]),
+        sql(
+          `INSERT INTO children (school_id, first_name, last_name, is_class_id, i2a_class_id, family_id)
+           VALUES (?, ?, ?, ?, ?, (SELECT id FROM families WHERE token = ?))`,
+          [...values, token],
+        ),
+      );
+    } else {
+      statements.push(
+        sql('UPDATE children SET school_id = ?, first_name = ?, last_name = ?, is_class_id = ?, i2a_class_id = ? WHERE id = ?', [...values, s.id]),
+      );
+    }
+  }
+  await guarded(batch(statements), {
+    duplicate: 'Another child already has that school ID.',
+    reference: 'That class no longer exists. Please refresh the page.',
+  });
 }
 
 /** Replaces a family's link, for when it has gone to the wrong person. The old one stops working at once. */

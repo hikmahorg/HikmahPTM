@@ -1,20 +1,22 @@
-import { type Day, getSettings, SLOT_MINUTES, today } from './bookings';
-import { errorCode, q, run, transaction } from './db';
+import { type Day, type Settings, SLOT_MINUTES, today } from './bookings';
+import { batch, isBrokenReference, isDuplicate, q, run, sql } from './db';
 import { type Body, integer, text, UserError } from './input';
 
 export async function overview() {
-  const [settings, teachers, classes, days, appointments, blocked, families, contacts, children] = await Promise.all([
-    getSettings(),
-    q('SELECT id, name, room FROM teachers ORDER BY name'),
-    q('SELECT id, name, subject, teacher_id FROM classes ORDER BY subject, name'),
-    q('SELECT id, day, start_min, end_min FROM days ORDER BY day'),
-    q(
+  const [[settings], teachers, classes, days, appointments, blocked, families, contacts, children] = await batch<
+    [Settings, unknown, unknown, Day, unknown, unknown, { id: number }, { family_id: number }, { family_id: number }]
+  >([
+    sql('SELECT title, booking_open, combined_slots FROM settings'),
+    sql('SELECT id, name, room FROM teachers ORDER BY name'),
+    sql('SELECT id, name, subject, teacher_id FROM classes ORDER BY subject, name'),
+    sql('SELECT id, day, start_min, end_min FROM days ORDER BY day'),
+    sql(
       `SELECT a.id, a.booking_id, a.day_id, a.teacher_id, a.subject, a.start_min, a.slots, d.day,
               t.name AS teacher_name, t.room, i.name AS is_class, m.name AS i2a_class, s.family_id,
-              CONCAT(s.first_name, ' ', s.last_name) AS child_name, b.parent_name, b.phone, b.notes,
+              s.first_name || ' ' || s.last_name AS child_name, b.parent_name, b.phone, b.notes,
               -- The child has left, or moved to another teacher, since this was booked.
-              s.active = 0 OR (a.subject <> 'i2a' AND NOT i.teacher_id <=> a.teacher_id)
-                OR (a.subject <> 'is' AND NOT m.teacher_id <=> a.teacher_id) AS outdated
+              s.active = 0 OR (a.subject <> 'i2a' AND i.teacher_id IS NOT a.teacher_id)
+                OR (a.subject <> 'is' AND m.teacher_id IS NOT a.teacher_id) AS outdated
          FROM appointments a
          JOIN bookings b ON b.id = a.booking_id
          JOIN children s ON s.id = b.child_id
@@ -24,14 +26,16 @@ export async function overview() {
          JOIN teachers t ON t.id = a.teacher_id
         ORDER BY d.day, a.start_min, t.name`,
     ),
-    q('SELECT day_id, teacher_id, start_min FROM taken_slots WHERE appointment_id IS NULL'),
-    q<{ id: number }>('SELECT id, token FROM families f WHERE EXISTS (SELECT 1 FROM children s WHERE s.family_id = f.id AND s.active = 1)'),
-    q<{ family_id: number }>('SELECT family_id, name, mobile, mobile2, email FROM contacts ORDER BY family_id, position'),
-    q<{ family_id: number }>(
+    sql('SELECT day_id, teacher_id, start_min FROM taken_slots WHERE appointment_id IS NULL'),
+    sql('SELECT id, token FROM families f WHERE EXISTS (SELECT 1 FROM children s WHERE s.family_id = f.id AND s.active = 1)'),
+    sql('SELECT family_id, name, mobile, mobile2, email FROM contacts ORDER BY family_id, position'),
+    sql(
       `SELECT s.id, s.family_id, s.school_id, s.first_name, s.last_name, s.is_class_id, s.i2a_class_id, b.id IS NOT NULL AS booked
          FROM children s LEFT JOIN bookings b ON b.child_id = s.id WHERE s.active = 1 ORDER BY s.last_name, s.first_name`,
     ),
   ]);
+  const contactsOf = Map.groupBy(contacts, (k) => k.family_id);
+  const childrenOf = Map.groupBy(children, (s) => s.family_id);
   return {
     settings,
     teachers,
@@ -41,23 +45,19 @@ export async function overview() {
     blocked,
     families: families.map((f) => ({
       ...f,
-      contacts: contacts.filter((k) => k.family_id === f.id),
-      children: children.filter((s) => s.family_id === f.id),
+      contacts: contactsOf.get(f.id) ?? [],
+      children: childrenOf.get(f.id) ?? [],
     })),
   };
 }
 
 /** Turns database rule failures into a message the office can act on. */
-export async function guarded<T>(work: Promise<T>, messages: { duplicate?: string; inUse?: string; missing?: string }): Promise<T> {
+export async function guarded<T>(work: Promise<T>, messages: { duplicate?: string; reference?: string }): Promise<T> {
   try {
     return await work;
   } catch (error) {
-    const message = {
-      ER_DUP_ENTRY: messages.duplicate,
-      ER_ROW_IS_REFERENCED_2: messages.inUse,
-      ER_NO_REFERENCED_ROW_2: messages.missing,
-    }[errorCode(error)];
-    if (message) throw new UserError(409, message);
+    if (messages.duplicate && isDuplicate(error)) throw new UserError(409, messages.duplicate);
+    if (messages.reference && isBrokenReference(error)) throw new UserError(409, messages.reference);
     throw error;
   }
 }
@@ -88,7 +88,7 @@ export async function saveClass(body: Body): Promise<void> {
   const teacherId = body.teacherId === null ? null : integer(body.teacherId, 'a teacher');
   const messages = {
     duplicate: 'There is already a class with that name for this subject.',
-    missing: 'That teacher no longer exists. Please refresh the page.',
+    reference: 'That teacher no longer exists. Please refresh the page.',
   };
   if (body.id !== undefined) {
     // The subject stays fixed, because children are already in this class for that subject.
@@ -113,28 +113,26 @@ export async function saveDay(body: Body): Promise<void> {
     return;
   }
   const id = integer(body.id, 'a day');
-  await guarded(
-    transaction(async (connection) => {
-      const [current] = await q<Day>('SELECT day FROM days WHERE id = ? FOR UPDATE', [id], connection);
-      if (!current) throw new UserError(404, 'That day no longer exists.');
-      const [{ affected }] = await q<{ affected: number }>(
-        `SELECT COUNT(*) AS affected FROM appointments
-          WHERE day_id = ? AND (? OR start_min < ? OR start_min + slots * ? > ?)`,
-        [id, current.day === date ? 0 : 1, start, SLOT_MINUTES, end],
-        connection,
-      );
-      if (affected) {
-        throw new UserError(409, `This change affects ${affected} booked consultation${affected === 1 ? '' : 's'}. Cancel those first.`);
-      }
-      await run('UPDATE days SET day = ?, start_min = ?, end_min = ? WHERE id = ?', [date, start, end, id], connection);
-      await run(
-        'DELETE FROM taken_slots WHERE day_id = ? AND appointment_id IS NULL AND (start_min < ? OR start_min >= ?)',
-        [id, start, end],
-        connection,
-      );
-    }),
+  const stranded = `SELECT COUNT(*) AS affected FROM appointments a JOIN days d ON d.id = a.day_id
+    WHERE d.id = ? AND (d.day <> ? OR a.start_min < ? OR a.start_min + a.slots * ${SLOT_MINUTES} > ?)`;
+  // The check is part of the change itself, so a booking made at the same moment is never left outside the day.
+  const [saved] = await guarded(
+    batch<[{ id: number }, never]>([
+      sql(`UPDATE days SET day = ?, start_min = ?, end_min = ? WHERE id = ? AND (${stranded}) = 0 RETURNING id`, [
+        date, start, end, id, id, date, start, end,
+      ]),
+      sql(
+        `DELETE FROM taken_slots WHERE day_id = ?1 AND appointment_id IS NULL
+            AND NOT EXISTS (SELECT 1 FROM days d WHERE d.id = ?1 AND taken_slots.start_min >= d.start_min AND taken_slots.start_min < d.end_min)`,
+        [id],
+      ),
+    ]),
     messages,
   );
+  if (saved.length) return;
+  const [{ affected }] = await q<{ affected: number }>(stranded, [id, date, start, end]);
+  if (!affected) throw new UserError(404, 'That day no longer exists.');
+  throw new UserError(409, `This change affects ${affected} booked consultation${affected === 1 ? '' : 's'}. Cancel those first.`);
 }
 
 const IN_USE = {
@@ -147,12 +145,12 @@ export async function remove(table: keyof typeof IN_USE, id: number): Promise<vo
   // Clearing away a day that has passed takes its bookings too, so the children can be booked next term.
   if (table === 'days') {
     await run(
-      `DELETE b FROM bookings b JOIN appointments a ON a.booking_id = b.id JOIN days d ON d.id = a.day_id
-        WHERE d.id = ? AND d.day < ?`,
+      `DELETE FROM bookings WHERE id IN (SELECT a.booking_id FROM appointments a JOIN days d ON d.id = a.day_id
+        WHERE d.id = ? AND d.day < ?)`,
       [id, today()],
     );
   }
-  await guarded(run(`DELETE FROM ${table} WHERE id = ?`, [id]), { inUse: IN_USE[table] });
+  await guarded(run(`DELETE FROM ${table} WHERE id = ?`, [id]), { reference: IN_USE[table] });
 }
 
 /** Blocks a slot for a break, or opens it again. Booked slots are never touched. */
@@ -174,6 +172,6 @@ export async function setBlocked(body: Body): Promise<void> {
   }
   await guarded(run('INSERT INTO taken_slots (day_id, teacher_id, start_min) VALUES (?, ?, ?)', [dayId, teacherId, start]), {
     duplicate: 'That slot has just been booked or blocked.',
-    missing: 'That teacher no longer exists. Please refresh the page.',
+    reference: 'That teacher no longer exists. Please refresh the page.',
   });
 }

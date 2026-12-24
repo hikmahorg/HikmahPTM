@@ -1,5 +1,4 @@
 import { type Context, Hono } from 'hono';
-import { serveStatic } from 'hono/bun';
 import * as admin from './admin';
 import { login, logout, requireAdmin } from './auth';
 import { cancelBooking, createBooking } from './bookings';
@@ -7,7 +6,8 @@ import { familyPage, isSignedIn, requireParent, signIn } from './families';
 import { type Body, UserError } from './input';
 import { importList, newLink, saveFamily } from './roster';
 
-export const app = new Hono();
+const app = new Hono();
+export default app;
 
 async function readBody(c: Context): Promise<Body> {
   // Insisting on JSON also stops other websites from submitting forms to us.
@@ -17,19 +17,12 @@ async function readBody(c: Context): Promise<Body> {
   return body as Body;
 }
 
+// The pages themselves are served from public/, with their own headers in public/_headers.
 app.use('*', async (c, next) => {
   await next();
-  c.header('X-Frame-Options', 'DENY');
-  c.header('Referrer-Policy', 'no-referrer');
+  c.header('Cache-Control', 'no-store');
   c.header('X-Robots-Tag', 'noindex, nofollow');
-  // Pages and scripts are re-checked each visit, so a new version reaches everyone at once.
-  c.header('Cache-Control', c.req.path.startsWith('/static/brand/') ? 'public, max-age=86400' : 'no-cache');
 });
-
-const page = (file: string) => serveStatic({ path: `./public/${file}` });
-app.get('/', page('index.html'));
-app.get('/admin', page('admin.html'));
-app.use('/static/*', serveStatic({ root: './public' }));
 
 app.post('/api/family/session', async (c) => c.json({ signedIn: await isSignedIn(c, (await readBody(c)).token) }));
 app.post('/api/family/signin', async (c) => {
@@ -89,6 +82,7 @@ for (const table of ['teachers', 'classes', 'days'] as const) {
   });
 }
 
+app.notFound((c) => c.text('Page not found.', 404));
 app.onError((error, c) => {
   if (error instanceof UserError) return c.json({ error: error.message }, error.status);
   console.error(error);

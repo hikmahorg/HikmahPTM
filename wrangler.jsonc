@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "parent-consultations",
+  "main": "src/app.ts",
+  "compatibility_date": "2026-12-17",
+  // Pages come straight from public/. Only the API runs code.
+  "assets": { "directory": "./public", "run_worker_first": ["/api/*"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "parent-consultations",
+      // Replace with the ID of a database created with the EU jurisdiction. Do not remove this line:
+      // without an ID, Cloudflare would create a database that is not kept in the EU.
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  // Test copies of other branches would share the live database, so they get no address.
+  "preview_urls": false
+}

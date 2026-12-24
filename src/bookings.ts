@@ -1,4 +1,4 @@
-import { errorCode, q, run, transaction } from './db';
+import { batch, isDuplicate, q, run, sql } from './db';
 import type { Parent } from './families';
 import { type Body, integer, text, UserError } from './input';
 
@@ -102,49 +102,56 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
     appointments.push({ ...need, dayId, start, times });
   }
 
-  try {
-    await transaction(async (connection) => {
-      const booking = await run(
-        'INSERT INTO bookings (child_id, parent_name, phone, notes) VALUES (?, ?, ?, ?)',
-        [childId, parent.name, parent.phone, notes],
-        connection,
+  // A child has one booking at most, so its rows can find each other without waiting for their new ids.
+  const bookingId = '(SELECT id FROM bookings WHERE child_id = ?)';
+  const statements = [
+    sql('INSERT INTO bookings (child_id, parent_name, phone, notes) VALUES (?, ?, ?, ?)', [childId, parent.name, parent.phone, notes]),
+  ];
+  for (const a of appointments) {
+    statements.push(
+      sql(`INSERT INTO appointments (booking_id, day_id, teacher_id, subject, start_min, slots) VALUES (${bookingId}, ?, ?, ?, ?, ?)`, [
+        childId,
+        a.dayId,
+        a.teacherId,
+        a.subject,
+        a.start,
+        a.slots,
+      ]),
+    );
+    for (const time of a.times) {
+      statements.push(
+        sql(
+          `INSERT INTO taken_slots (day_id, teacher_id, start_min, family_id, appointment_id)
+           VALUES (?, ?, ?, ?, (SELECT id FROM appointments WHERE booking_id = ${bookingId} AND subject = ?))`,
+          [a.dayId, a.teacherId, time, parent.familyId, childId, a.subject],
+        ),
       );
-      for (const a of appointments) {
-        const appointment = await run(
-          'INSERT INTO appointments (booking_id, day_id, teacher_id, subject, start_min, slots) VALUES (?, ?, ?, ?, ?, ?)',
-          [booking.insertId, a.dayId, a.teacherId, a.subject, a.start, a.slots],
-          connection,
-        );
-        for (const time of a.times) {
-          await run(
-            'INSERT INTO taken_slots (day_id, teacher_id, start_min, appointment_id, family_id) VALUES (?, ?, ?, ?, ?)',
-            [a.dayId, a.teacherId, time, appointment.insertId, parent.familyId],
-            connection,
-          );
-        }
-      }
-    });
+    }
+  }
+  try {
+    await batch(statements);
   } catch (error) {
-    if (errorCode(error) !== 'ER_DUP_ENTRY') throw error;
-    const message = (error as Error).message;
-    if (message.includes('uq_child')) {
+    if (isDuplicate(error, 'bookings.child_id')) {
       throw new UserError(409, 'This child already has a booking. To change it, cancel it first.');
     }
-    if (message.includes('uq_family_time')) {
+    if (isDuplicate(error, 'taken_slots.family_id')) {
       throw new UserError(409, 'You already have another consultation at that time. Please choose a different time.');
     }
-    throw new UserError(409, 'Sorry, that time has just been booked by someone else. Please choose another.');
+    if (isDuplicate(error, 'taken_slots.day_id')) {
+      throw new UserError(409, 'Sorry, that time has just been booked by someone else. Please choose another.');
+    }
+    throw error;
   }
 }
 
 /** Cancelling frees the slots straight away. */
 export async function cancelBooking(by: { bookingId: number } | { childId: number; parent: Parent }): Promise<void> {
-  const result =
+  const cancelled =
     'parent' in by
-      ? await run('DELETE b FROM bookings b JOIN children s ON s.id = b.child_id WHERE s.id = ? AND s.family_id = ?', [
+      ? await run('DELETE FROM bookings WHERE child_id = (SELECT id FROM children WHERE id = ? AND family_id = ?)', [
           by.childId,
           by.parent.familyId,
         ])
       : await run('DELETE FROM bookings WHERE id = ?', [by.bookingId]);
-  if (!result.affectedRows) throw new UserError(404, 'This booking could not be found. It may already be cancelled.');
+  if (!cancelled) throw new UserError(404, 'This booking could not be found. It may already be cancelled.');
 }
