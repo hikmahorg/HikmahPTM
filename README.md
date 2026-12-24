@@ -1,1 +1,67 @@
-# HikmahPTM
+# Parent consultation booking
+
+Parents open their family's own link, see their own children and book 10-minute consultations. The school office sees every booking in an admin panel at `/admin`.
+
+## How booking works
+
+- The school loads the children, parents, classes and teachers. Parents never type these in, and see only their own children.
+- Each family has one private link, for both parents. To open it, a parent enters the last 4 digits of a mobile number the school has for them. Five wrong tries lock the link for 15 minutes, and longer each time after that.
+- **Same teacher for both:** one visit of two slots in a row (20 minutes), covering both subjects. The office can change this to one 10-minute slot in Setup.
+- **Different teachers:** two slots, chosen separately, never at the same time.
+- Booked slots are greyed out for everyone else, and update every 10 seconds. The database refuses a second booking of the same slot, even if two parents confirm at the same moment.
+- A family cannot be booked with two teachers at once, including for brothers and sisters.
+- Parents can open their link again to see or cancel a booking. The portal does not send messages itself.
+
+## Admin panel
+
+- **Day plan:** every teacher side by side, with a print version. Click a free slot to block it for a break.
+- **All bookings:** search, filter, print, or download for Excel.
+- **Families:** import the student list, see who has not booked yet, and send each parent their link by WhatsApp.
+- **Setup:** teachers and rooms, classes, consultation days, and opening or closing booking.
+
+### The student list
+
+The import takes the same CSV file as the attendance portal, with the columns ID, Name, Surname, Classes, Teachers, Contact 1, C1 Email, C1 Mob, C1 Mob2, C1 Tel, and the same for contacts 2 and 3. It shows what it found before changing anything.
+
+- Children are matched by ID, so importing again keeps links and bookings.
+- Children with an ID who are not in the new file are taken off the list. Any booking they had stays, marked "Check".
+- Brothers and sisters are grouped by the main contact's email, or mobile if there is no email.
+- After the event, remove the day in Setup. That clears its bookings, so the same children can book next term.
+
+## Running it
+
+It runs on Cloudflare: a Worker for the API, the pages in `public/` as static files, and a D1 database. You need Node 22.19 or newer to run it on your own computer.
+
+```sh
+npm install
+cp .dev.vars.example .dev.vars    # sets the admin password for your computer only
+npm run dev                       # http://localhost:3000
+```
+
+This uses a database on your computer, never the live one. To try it out, open `/admin`, import `sample-list.csv` (made-up families) in Families, and add a day in Setup.
+
+`npm test` runs the tests in Cloudflare's own runtime with a throwaway database. `npm run check` checks the types.
+
+## Putting it live on Cloudflare
+
+Children's details are stored in the D1 database `parent-consultation`, which is locked to the EU. That can only be chosen when a database is created, so never replace it with one made without **Specify jurisdiction, European Union**. Its ID in `wrangler.jsonc` is not a secret.
+
+1. Merge the code into `main`.
+2. In the Cloudflare dashboard, open **Workers & Pages, Create application, GitHub** and choose this repository. Name the Worker `parent-consultations`, leave the build command empty, set the deploy command to `npx wrangler deploy`, and deploy. Every later change to `main` is then published by itself.
+3. Open the Worker, then **Settings, Variables and Secrets**. Add a secret named `ADMIN_PASSWORD` with a long password.
+4. Publishing also sets up `consultations.hikmahmk.org.uk`, which needs the domain in the same Cloudflare account. In the domain's **SSL/TLS, Edge Certificates**, turn on **Always Use HTTPS**.
+5. Open `/admin` on that address. Import the student list in Families, then add rooms and days in Setup.
+6. Check a few families, then send the links from Families.
+
+Database changes go in a new numbered file in `migrations/`; never edit one that has already run. Apply them before merging the code that needs them, with `npx wrangler login` and `npx wrangler d1 migrations apply DB --remote`. `npm run deploy` does that and publishes from your own computer.
+
+Two things to know:
+
+- The lock covers where the database runs and is stored. The Worker itself runs in the Cloudflare location nearest each visitor and stores nothing.
+- Cloudflare's free plan allows 10 ms of computing time per request, which importing a whole school may go over. The Workers Paid plan removes that limit.
+
+## Changing the look
+
+Colours, type and shared components are in `public/static/theme.css`. Logos are in `public/static/brand/`.
+
+Never commit real pupil, parent or teacher details to this repository. They belong in the database only.
