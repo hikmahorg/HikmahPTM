@@ -44,17 +44,16 @@ This uses a database on your computer, never the live one. To try it out, open `
 
 ## Putting it live on Cloudflare
 
-Children's details are stored in the database, so it must be locked to the EU. That can only be chosen when the database is created.
+Children's details are stored in the D1 database `parent-consultation`, which is locked to the EU. That can only be chosen when a database is created, so never replace it with one made without **Specify jurisdiction, European Union**. Its ID in `wrangler.jsonc` is not a secret.
 
-1. In the Cloudflare dashboard, open **Storage & databases, D1** and select **Create Database**. Name it `parent-consultations`. Under **Data location**, select **Specify jurisdiction** and choose the **European Union**.
-2. Copy the database's ID into `database_id` in `wrangler.jsonc`. The ID is not a secret.
-3. Run `npx wrangler login`, then `npm run deploy`. This sets up the tables and publishes the site.
-4. Run `npx wrangler secret put ADMIN_PASSWORD` and enter a long password.
-5. Publishing also sets up the address in `wrangler.jsonc`, `consultations.hikmahmk.org.uk`. The domain must be in the same Cloudflare account. In the domain's **SSL/TLS, Edge Certificates**, turn on **Always Use HTTPS**.
-6. Open `/admin` on that address. Import the student list in Families, then add rooms and days in Setup.
-7. Check a few families, then send the links from Families.
+1. Merge the code into `main`.
+2. In the Cloudflare dashboard, open **Workers & Pages, Create application, GitHub** and choose this repository. Name the Worker `parent-consultations`, leave the build command empty, set the deploy command to `npx wrangler deploy`, and deploy. Every later change to `main` is then published by itself.
+3. Open the Worker, then **Settings, Variables and Secrets**. Add a secret named `ADMIN_PASSWORD` with a long password.
+4. Publishing also sets up `consultations.hikmahmk.org.uk`, which needs the domain in the same Cloudflare account. In the domain's **SSL/TLS, Edge Certificates**, turn on **Always Use HTTPS**.
+5. Open `/admin` on that address. Import the student list in Families, then add rooms and days in Setup.
+6. Check a few families, then send the links from Families.
 
-Run `npm run deploy` again after any change. New database changes go in a new numbered file in `migrations/`; never edit one that has already run.
+Database changes go in a new numbered file in `migrations/`; never edit one that has already run. Apply them before merging the code that needs them, with `npx wrangler login` and `npx wrangler d1 migrations apply DB --remote`. `npm run deploy` does that and publishes from your own computer.
 
 Two things to know:
 

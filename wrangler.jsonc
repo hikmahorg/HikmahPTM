@@ -8,10 +8,10 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "parent-consultations",
-      // Replace with the ID of a database created with the EU jurisdiction. Do not remove this line:
-      // without an ID, Cloudflare would create a database that is not kept in the EU.
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      "database_name": "parent-consultation",
+      // This database was created with the EU jurisdiction. Do not remove this line: without an ID,
+      // Cloudflare would create a new database that is not kept in the EU.
+      "database_id": "a9a0eb1e-be35-4191-9596-2ece8cc5495f"
     }
   ],
   // Publishing sets up this address and its certificate. It is the only address the portal has.
