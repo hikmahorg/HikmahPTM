@@ -50,7 +50,7 @@ Children's details are stored in the database, so it must be locked to the EU. T
 2. Copy the database's ID into `database_id` in `wrangler.jsonc`. The ID is not a secret.
 3. Run `npx wrangler login`, then `npm run deploy`. This sets up the tables and publishes the site.
 4. Run `npx wrangler secret put ADMIN_PASSWORD` and enter a long password.
-5. In the dashboard, open the Worker, then **Settings, Domains & Routes, Add, Custom Domain**, and enter the address for the portal. In the domain's **SSL/TLS, Edge Certificates**, turn on **Always Use HTTPS**.
+5. Publishing also sets up the address in `wrangler.jsonc`, `consultations.hikmahmk.org.uk`. The domain must be in the same Cloudflare account. In the domain's **SSL/TLS, Edge Certificates**, turn on **Always Use HTTPS**.
 6. Open `/admin` on that address. Import the student list in Families, then add rooms and days in Setup.
 7. Check a few families, then send the links from Families.
 
