@@ -5,6 +5,7 @@ import { cancelBooking, createBooking } from './bookings';
 import { sendInvite, sendTestEmail } from './email';
 import { familyPage, requestCode, requireParent, signIn, signOut } from './families';
 import { type Body, UserError } from './input';
+import { startMailing, stopMailing } from './mailing';
 import { importList, saveFamily } from './roster';
 
 const app = new Hono();
@@ -17,6 +18,9 @@ async function readBody(c: Context): Promise<Body> {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new UserError(400, 'That could not be read.');
   return body as Body;
 }
+
+/** Parents always get a secure link, even if the office opened the panel without one. */
+const linkFor = (c: Context) => new URL(c.req.url).origin.replace(/^http:(?!\/\/localhost)/, 'https:');
 
 // The pages themselves are served from public/, with their own headers in public/_headers.
 app.use('*', async (c, next) => {
@@ -83,9 +87,15 @@ app.post('/api/admin/test-email', async (c) => {
   return c.json({ ok: true });
 });
 app.post('/api/admin/invite', async (c) => {
-  // Parents always get a secure link, even if the office opened the panel without one.
-  const link = new URL(c.req.url).origin.replace(/^http:(?!\/\/localhost)/, 'https:');
-  await sendInvite(await readBody(c), link);
+  await sendInvite(await readBody(c), linkFor(c));
+  return c.json({ ok: true });
+});
+app.post('/api/admin/mailing', async (c) => {
+  await startMailing(await readBody(c), linkFor(c));
+  return c.json({ ok: true });
+});
+app.delete('/api/admin/mailing', async (c) => {
+  await stopMailing();
   return c.json({ ok: true });
 });
 app.post('/api/admin/import', async (c) => c.json(await importList(await readBody(c))));

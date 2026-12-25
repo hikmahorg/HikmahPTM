@@ -15,9 +15,23 @@ interface ChildRow {
   booked: number;
 }
 
+interface ContactRow {
+  family_id: number;
+  email: string;
+  invited_at: number | null;
+}
+
+interface Mailing {
+  active: number;
+  total: number;
+  hourly_limit: number;
+  paused_until: number;
+  error: string;
+}
+
 export async function overview() {
-  const [[settings], teachers, classes, days, absences, appointments, blocked, families, contacts, children, [codes]] = await batch<
-    [Settings, unknown, ClassRow, Day, Absence, { child_id: number; subject: Subject | 'both' }, unknown, { id: number }, { family_id: number }, ChildRow, { failed: number }]
+  const [[settings], teachers, classes, days, absences, appointments, blocked, families, contacts, children, [codes], [mailing], queue] = await batch<
+    [Settings, unknown, ClassRow, Day, Absence, { child_id: number; subject: Subject | 'both' }, unknown, { id: number }, ContactRow, ChildRow, { failed: number }, Mailing, { email: string; failed: number }]
   >([
     sql('SELECT title, booking_open, single_minutes, combined_minutes FROM settings'),
     sql('SELECT id, name, room, email FROM teachers ORDER BY name'),
@@ -52,6 +66,8 @@ export async function overview() {
          FROM children s LEFT JOIN bookings b ON b.child_id = s.id WHERE s.active = 1 ORDER BY s.last_name, s.first_name`,
     ),
     sql('SELECT COUNT(*) AS failed FROM code_requests WHERE failed = 1 AND at > ?', [Date.now() - 24 * 60 * 60 * 1000]),
+    sql('SELECT active, total, hourly_limit, paused_until, error FROM mailing'),
+    sql('SELECT email, tries >= 3 AS failed FROM invite_queue ORDER BY email'),
   ]);
   const contactsOf = Map.groupBy(contacts, (k) => k.family_id);
   const teacherOf = new Map(classes.map((c) => [c.id, c.teacher_id]));
@@ -62,7 +78,7 @@ export async function overview() {
       const { visits, unavailable } = bookableVisits(visitsFor(needs, settings), (bookedFor.get(s.id) ?? []).map((a) => a.subject), days, absences);
       // 'away' means that there is nothing to book, as every teacher this child needs is away.
       const status = visits.length ? 'waiting' : s.booked ? 'booked' : unavailable.length ? 'away' : 'waiting';
-      return { ...s, status };
+      return { ...s, status, visits };
     }),
     (s) => s.family_id,
   );
@@ -75,6 +91,7 @@ export async function overview() {
     appointments,
     blocked,
     failedEmails: codes.failed,
+    mailing: { ...mailing, left: queue.filter((row) => !row.failed).length, failed: queue.filter((row) => row.failed).map((row) => row.email) },
     families: families.map((f) => ({
       ...f,
       contacts: contactsOf.get(f.id) ?? [],

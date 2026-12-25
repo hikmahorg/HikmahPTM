@@ -139,6 +139,9 @@ dialog .close { margin: -8px -8px 0 0; }
 .families td:last-child { width: 1%; }
 .share { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
 .share > p { flex: 1 1 300px; }
+.mailingbox:empty { display: none; }
+.mailing progress { width: 100%; height: 10px; accent-color: var(--green); }
+dialog .err ul { margin: 6px 0 0; padding-left: 18px; }
 .problems { max-height: 180px; overflow: auto; margin: 0; padding-left: 18px; font-size: 13px; }
 .person { border: 1px solid var(--line); border-radius: 14px; padding: 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; align-items: end; }
 .person .field { font-size: 13px; }

@@ -5,6 +5,7 @@ import { beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import app from '../src/app';
 import { timesOn } from '../public/static/common.js';
 import { q, run } from '../src/db';
+import { sendSome } from '../src/mailing';
 import { parseCsv } from '../src/roster';
 import type { Message } from '../src/smtp';
 
@@ -73,7 +74,7 @@ const taken = () => q('SELECT DISTINCT day_id, teacher_id, start_min / 10 * 10 A
 beforeAll(() => applyD1Migrations(env.DB, env.TEST_MIGRATIONS));
 
 beforeEach(async () => {
-  for (const table of ['login_failures', 'login_codes', 'code_requests', 'invites', 'bookings', 'taken_slots', 'children', 'families', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
+  for (const table of ['login_failures', 'login_codes', 'code_requests', 'invites', 'invite_queue', 'bookings', 'taken_slots', 'children', 'families', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
   await run("UPDATE settings SET title = 'Parent Consultations', booking_open = 1, single_minutes = 10, combined_minutes = 20");
   await run("INSERT INTO teachers (id, name, room) VALUES (1, 'Shared', 'R1'), (2, 'Islamic', 'R2'), (3, 'Ilm', 'R3')");
   await run("INSERT INTO classes (id, name, subject, teacher_id) VALUES (1, 'A', 'is', 1), (2, 'A', 'i2a', 1), (3, 'B', 'is', 2), (4, 'B', 'i2a', 3)");
@@ -87,6 +88,7 @@ beforeEach(async () => {
     ]);
     cookies[n] = (await generateSignedCookie('consultations_family', emailOf(n), secret)).split(';')[0];
   }
+  await run('UPDATE mailing SET active = 0, paused_until = 0');
   emails.length = 0;
   sending = true;
 });
@@ -314,6 +316,70 @@ test('the office emails a parent the link, and sees who has been emailed', async
   const [first, ...others] = await invitedAt();
   expect(first).toBeGreaterThan(Date.now() - 60_000);
   expect(others.every((at: unknown) => at === null)).toBe(true);
+});
+
+test('emailing all parents goes a few at a time, once each, and can be stopped', async () => {
+  const start = (hourlyLimit: number, cookie = '') => call('POST', '/api/admin/mailing', { hourlyLimit }, cookie);
+  expect((await start(500)).status).toBe(401);
+  const cookie = await signIn();
+  const mailing = async () => (await call('GET', '/api/admin/overview', undefined, cookie)).data.mailing;
+  const hourLater = () => run('UPDATE invites SET at = at - 3600000');
+  expect((await start(9999, cookie)).status).toBe(400);
+  await sendSome();
+  expect(emails).toHaveLength(0);
+
+  // One parent already has the link, and one has no child left at the school.
+  await call('POST', '/api/admin/invite', { familyId: 1, email: emailOf(1) }, cookie);
+  await run('UPDATE children SET active = 0 WHERE family_id = 2');
+  await hourLater();
+  emails.length = 0;
+  expect((await start(50, cookie)).status).toBe(200);
+  expect(await mailing()).toMatchObject({ active: 1, total: FAMILIES - 2, left: FAMILIES - 2 });
+  // Two runs at once share the work, and the limit of 50 allows only a few in a row.
+  await Promise.all([sendSome(), sendSome()]);
+  await sendSome();
+  expect(emails.length).toBeGreaterThanOrEqual(4);
+  expect(emails.length).toBeLessThanOrEqual(8);
+  expect(emails[0].text).toMatch(/Parent (\d+),[^]*Kid\1[^]*http:\/\/localhost\n/);
+
+  // Sign-in codes count towards the limit too.
+  await hourLater();
+  const before = emails.length;
+  await run("INSERT INTO code_requests (email, ip, at) SELECT 'x', 'y', ? FROM json_each(?)", [Date.now(), JSON.stringify(Array(40).fill(0))]);
+  await sendSome();
+  expect(emails).toHaveLength(before);
+  await run('DELETE FROM code_requests');
+
+  // Stopping and starting again emails only the rest.
+  expect((await call('DELETE', '/api/admin/mailing', undefined, cookie)).status).toBe(200);
+  await sendSome();
+  expect(emails).toHaveLength(before);
+  await start(500, cookie);
+  await start(500, cookie);
+  for (let i = 0; i < 6; i++) { await sendSome(); await hourLater(); }
+  expect(emails.map((e) => e.to).sort()).toEqual(Array.from({ length: FAMILIES - 2 }, (_, i) => emailOf(i + 3)).sort());
+  expect(await mailing()).toMatchObject({ active: 0, left: 0, failed: [] });
+  expect((await start(500, cookie)).status).toBe(409);
+});
+
+test('an email that fails pauses the rest, and is given up after three tries', async () => {
+  const cookie = await signIn();
+  await run('DELETE FROM contacts WHERE family_id > 1');
+  await call('POST', '/api/admin/mailing', { hourlyLimit: 200 }, cookie);
+  const mailing = async () => (await call('GET', '/api/admin/overview', undefined, cookie)).data.mailing;
+  sending = false;
+  await sendSome();
+  await sendSome();
+  expect(emails).toHaveLength(1);
+  expect(await mailing()).toMatchObject({ active: 1, left: 1, error: 'Too many emails this hour' });
+  for (let i = 0; i < 4; i++) { await run('UPDATE mailing SET paused_until = 0'); await sendSome(); }
+  expect(emails).toHaveLength(3);
+  expect(await mailing()).toMatchObject({ active: 0, left: 0, failed: [emailOf(1)] });
+  sending = true;
+  await call('POST', '/api/admin/mailing', { hourlyLimit: 200 }, cookie);
+  await sendSome();
+  expect(emails).toHaveLength(4);
+  expect(await mailing()).toMatchObject({ active: 0, failed: [] });
 });
 
 test('teachers are emailed when a visit is booked or cancelled', async () => {
