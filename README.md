@@ -17,7 +17,7 @@ Parents sign in with their email address and a code sent to it, see their own ch
 
 - **Day plan:** every teacher side by side, with a print version. Click a free slot to block it for a break.
 - **All bookings:** search, filter, print, or download for Excel.
-- **Families:** import the student list, see who has not booked yet, and send each parent the link by WhatsApp. It warns when sign-in emails are not going out.
+- **Families:** import the student list, see who has not booked yet, and email each parent the link, with a note of who has been emailed. It warns when sign-in emails are not going out.
 - **Setup:** teachers and rooms, classes, consultation days, and opening or closing booking.
 
 ### The student list

@@ -28,7 +28,10 @@ export async function overview() {
     ),
     sql('SELECT day_id, teacher_id, start_min FROM taken_slots WHERE appointment_id IS NULL'),
     sql('SELECT id FROM families f WHERE EXISTS (SELECT 1 FROM children s WHERE s.family_id = f.id AND s.active = 1)'),
-    sql('SELECT family_id, name, mobile, mobile2, email FROM contacts ORDER BY family_id, position'),
+    sql(
+      `SELECT k.family_id, k.name, k.mobile, k.mobile2, k.email, i.at AS invited_at
+         FROM contacts k LEFT JOIN invites i ON i.email = lower(k.email) ORDER BY k.family_id, k.position`,
+    ),
     sql(
       `SELECT s.id, s.family_id, s.school_id, s.first_name, s.last_name, s.is_class_id, s.i2a_class_id, b.id IS NOT NULL AS booked
          FROM children s LEFT JOIN bookings b ON b.child_id = s.id WHERE s.active = 1 ORDER BY s.last_name, s.first_name`,

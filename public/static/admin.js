@@ -219,18 +219,35 @@ function shownFamilies() {
   const words = familyFilter.search.toLowerCase().split(/\s+/).filter(Boolean);
   return data.families.filter((f) => {
     const text = [...f.children.map(childName), ...f.contacts.flatMap((k) => [k.name, k.mobile, k.mobile.replace(' ', ''), k.email])].join(' ').toLowerCase();
-    const status = { '': true, waiting: waiting(f) > 0, booked: waiting(f) === 0, noemail: !f.contacts.some((k) => k.email) }[familyFilter.status];
+    const status = { '': true, waiting: waiting(f) > 0, booked: waiting(f) === 0, noemail: !f.contacts.some((k) => k.email), notemailed: f.contacts.some((k) => k.email && !k.invited_at) }[familyFilter.status];
     return status && words.every((w) => text.includes(w));
   });
 }
 
-function whatsApp(family, contact) {
-  const names = family.children.map((s) => s.first_name).join(' and ');
-  const text = `Assalamu alaikum ${contact.name},\n\nPlease book your parent consultation for ${names} here:\n${location.origin}\n\nEnter this email address (${contact.email}) and we will email you a code to sign in.\n\nJazakAllah khair,\nHikmah`;
-  return h('a', {
-    class: 'btn sm sec', target: '_blank', rel: 'noopener',
-    href: `https://wa.me/44${mobileOf(contact).replace(/\D/g, '').slice(1)}?text=${encodeURIComponent(text)}`,
-  }, 'WhatsApp');
+/** The button that emails a parent the booking link, and when that was last done. */
+function invite(family, contact) {
+  const sent = contact.invited_at;
+  const button = h('button', {
+    class: 'btn sm sec',
+    'aria-label': `Email the booking link to ${contact.name}`,
+    onclick: async () => {
+      if (sent && !confirm(`${contact.name} has already been emailed. Send the link again?`)) return;
+      button.disabled = true; // the mail server can take several seconds
+      button.textContent = 'Sending…';
+      try {
+        await api('POST', 'admin/invite', { familyId: family.id, email: contact.email });
+        // Another parent in the family can share the address.
+        for (const k of data.families.flatMap((f) => f.contacts)) if (k.email.toLowerCase() === contact.email.toLowerCase()) k.invited_at = Date.now();
+      } catch (error) {
+        if (error.status === 401) return signIn(error.message);
+        alert(`The email to ${contact.name} was not sent. ${error.message}`);
+      }
+      box.replaceWith(invite(family, contact));
+    },
+  }, sent ? 'Email again' : 'Email link');
+  const box = h('span', { class: 'actions' }, button,
+    sent && h('span', { class: 'pill done' }, `Emailed ${new Date(sent).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Europe/London' })}`));
+  return box;
 }
 
 function familyRows() {
@@ -238,7 +255,7 @@ function familyRows() {
   if (!list.length) return [h('tr', {}, h('td', { colspan: 3, class: 'muted' }, data.families.length ? 'No families match.' : 'No families yet. Import your student list to begin.'))];
   return list.map((f) => h('tr', {},
     h('td', {}, f.children.map((s) => h('div', {}, childName(s), ' ', h('span', { class: `pill ${s.booked ? 'done' : 'todo'}` }, s.booked ? 'Booked' : 'Not booked')))),
-    h('td', {}, f.contacts.map((k) => h('div', { class: 'editor' }, h('span', {}, `${k.name} `, h('span', { class: 'small muted' }, [mobileOf(k) || 'No mobile', k.email || 'No email'].join(', '))), mobileOf(k) && k.email && whatsApp(f, k)))),
+    h('td', {}, f.contacts.map((k) => h('div', { class: 'editor' }, h('span', {}, `${k.name} `, h('span', { class: 'small muted' }, [mobileOf(k) || 'No mobile', k.email || 'No email'].join(', '))), k.email && invite(f, k)))),
     h('td', {}, h('button', { class: 'btn sm sec', onclick: () => editFamily(f) }, 'Edit'))));
 }
 
@@ -269,7 +286,7 @@ function familiesView() {
     h('div', { class: 'filters' },
       h('label', { class: 'field' }, 'Search', h('input', { type: 'search', placeholder: 'Child, parent, phone or email', value: familyFilter.search, oninput: update('search') })),
       h('label', { class: 'field' }, 'Show', select({ onchange: update('status') },
-        [['', 'All families'], ['waiting', 'Not booked yet'], ['booked', 'Fully booked'], ['noemail', 'No email address']], familyFilter.status))),
+        [['', 'All families'], ['waiting', 'Not booked yet'], ['booked', 'Fully booked'], ['notemailed', 'Not emailed yet'], ['noemail', 'No email address']], familyFilter.status))),
     h('div', { class: 'tablebox' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Children', 'Parents', ''].map((t) => h('th', { scope: 'col' }, t)))), body)),
   ];

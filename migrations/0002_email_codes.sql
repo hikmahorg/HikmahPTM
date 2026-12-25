@@ -18,3 +18,9 @@ CREATE TABLE code_requests (
 
 -- A parent is known by their email address, so it is looked up on every visit.
 CREATE INDEX contacts_email ON contacts (lower(email));
+
+-- When each parent was last emailed the booking link.
+CREATE TABLE invites (
+  email TEXT PRIMARY KEY,
+  at INTEGER NOT NULL
+);

@@ -171,6 +171,7 @@ function saveContacts(families: { token: string; contacts: Contact[] }[]): D1Pre
          FROM json_each(?) j JOIN families f ON f.token = j.value ->> 'token'`,
       [JSON.stringify(rows)],
     ),
+    sql('DELETE FROM invites WHERE email NOT IN (SELECT lower(email) FROM contacts)'),
   ];
 }
 

@@ -2,7 +2,7 @@ import { type Context, Hono } from 'hono';
 import * as admin from './admin';
 import { login, logout, requireAdmin } from './auth';
 import { cancelBooking, createBooking } from './bookings';
-import { sendTestEmail } from './email';
+import { sendInvite, sendTestEmail } from './email';
 import { familyPage, requestCode, requireParent, signIn, signOut } from './families';
 import { type Body, UserError } from './input';
 import { importList, saveFamily } from './roster';
@@ -79,6 +79,12 @@ for (const [name, save] of Object.entries(saves)) {
 }
 app.post('/api/admin/test-email', async (c) => {
   await sendTestEmail(await readBody(c));
+  return c.json({ ok: true });
+});
+app.post('/api/admin/invite', async (c) => {
+  // Parents always get a secure link, even if the office opened the panel without one.
+  const link = new URL(c.req.url).origin.replace(/^http:(?!\/\/localhost)/, 'https:');
+  await sendInvite(await readBody(c), link);
   return c.json({ ok: true });
 });
 app.post('/api/admin/import', async (c) => c.json(await importList(await readBody(c))));

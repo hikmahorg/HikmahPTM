@@ -72,7 +72,7 @@ const taken = () => q('SELECT day_id, teacher_id, start_min FROM taken_slots ORD
 beforeAll(() => applyD1Migrations(env.DB, env.TEST_MIGRATIONS));
 
 beforeEach(async () => {
-  for (const table of ['login_failures', 'login_codes', 'code_requests', 'bookings', 'taken_slots', 'children', 'families', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
+  for (const table of ['login_failures', 'login_codes', 'code_requests', 'invites', 'bookings', 'taken_slots', 'children', 'families', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
   await run("UPDATE settings SET title = 'Parent Consultations', booking_open = 1, combined_slots = 2");
   await run("INSERT INTO teachers (id, name, room) VALUES (1, 'Shared', 'R1'), (2, 'Islamic', 'R2'), (3, 'Ilm', 'R3')");
   await run("INSERT INTO classes (id, name, subject, teacher_id) VALUES (1, 'A', 'is', 1), (2, 'A', 'i2a', 1), (3, 'B', 'is', 2), (4, 'B', 'i2a', 3)");
@@ -293,6 +293,26 @@ test('the office can send a test email, and is told why if it fails', async () =
   const failed = await testEmail('office@example.com', cookie);
   sending = true;
   expect(failed).toMatchObject({ status: 502, data: { error: 'Too many emails this hour' } });
+});
+
+test('the office emails a parent the link, and sees who has been emailed', async () => {
+  const invite = (familyId: number, email: string, cookie = '') => call('POST', '/api/admin/invite', { familyId, email }, cookie);
+  expect((await invite(1, emailOf(1))).status).toBe(401);
+  const cookie = await signIn();
+  const invitedAt = async () => (await call('GET', '/api/admin/overview', undefined, cookie)).data.families.map((f: any) => f.contacts[0].invited_at);
+  // Not another family's address, nor one the school does not have.
+  for (const email of [emailOf(2), 'nobody@example.com']) expect((await invite(1, email, cookie)).status).toBe(409);
+  sending = false;
+  expect(await invite(1, emailOf(1), cookie)).toMatchObject({ status: 502, data: { error: 'Too many emails this hour' } });
+  sending = true;
+  expect((await invitedAt()).every((at: unknown) => at === null)).toBe(true);
+
+  emails.length = 0;
+  expect((await invite(1, emailOf(1).toUpperCase(), cookie)).status).toBe(200);
+  expect(emails).toEqual([{ to: emailOf(1), text: expect.stringMatching(/Parent 1,[^]*http:\/\/localhost\n[^]*parent1@example\.com/) }]);
+  const [first, ...others] = await invitedAt();
+  expect(first).toBeGreaterThan(Date.now() - 60_000);
+  expect(others.every((at: unknown) => at === null)).toBe(true);
 });
 
 test('the office is told when emails are not going out', async () => {
