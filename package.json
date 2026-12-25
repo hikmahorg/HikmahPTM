@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler d1 migrations apply DB --local && wrangler dev --port 3000",
+    "mail": "node scripts/mail.mjs",
     "check": "tsc --noEmit",
     "test": "vitest run",
     "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy"

@@ -5,6 +5,7 @@ import { beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import app from '../src/app';
 import { q, run } from '../src/db';
 import { parseCsv } from '../src/roster';
+import type { Message } from '../src/smtp';
 
 const SHARED = 1;
 const ISLAMIC = 2;
@@ -28,10 +29,15 @@ const emailOf = (family: number) => `parent${family}@example.com`;
 /** Every email the portal tried to send, and whether sending works. */
 const emails: { to: string; text: string }[] = [];
 let sending = true;
-vi.spyOn(env.EMAIL, 'send').mockImplementation(async (message: any) => {
-  emails.push({ to: message.to, text: message.text });
-  if (!sending) throw Object.assign(new Error('Daily limit exceeded'), { code: 'E_DAILY_LIMIT_EXCEEDED' });
-  return { messageId: 'test' };
+vi.mock('../src/smtp', async (original) => {
+  const smtp = await original<typeof import('../src/smtp')>();
+  return {
+    ...smtp,
+    sendMail: async ({ to, text }: Message) => {
+      emails.push({ to, text });
+      if (!sending) throw new smtp.MailError('Too many emails this hour');
+    },
+  };
 });
 const askCode = (email: string, ip = '198.51.100.1') =>
   call('POST', '/api/family/code', { email }, '', { 'CF-Connecting-IP': ip });
@@ -273,6 +279,20 @@ test('one place cannot ask for codes without end', async () => {
   await run("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) INSERT INTO code_requests (email, ip, at) SELECT 'x' || i, '198.51.100.1', ? FROM n", [Date.now()]);
   expect((await askCode(emailOf(1))).status).toBe(429);
   expect((await askCode(emailOf(1), '198.51.100.2')).status).toBe(200);
+});
+
+test('the office can send a test email, and is told why if it fails', async () => {
+  const testEmail = async (email: string, cookie = '') => call('POST', '/api/admin/test-email', { email }, cookie);
+  expect((await testEmail('office@example.com')).status).toBe(401);
+  const cookie = await signIn();
+  expect((await testEmail('office', cookie)).status).toBe(400);
+  expect(emails).toEqual([]);
+  expect((await testEmail('office@example.com', cookie)).status).toBe(200);
+  expect(emails).toEqual([{ to: 'office@example.com', text: expect.stringContaining('This is a test') }]);
+  sending = false;
+  const failed = await testEmail('office@example.com', cookie);
+  sending = true;
+  expect(failed).toMatchObject({ status: 502, data: { error: 'Too many emails this hour' } });
 });
 
 test('the office is told when emails are not going out', async () => {
