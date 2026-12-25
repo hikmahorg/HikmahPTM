@@ -16,6 +16,9 @@ const familyFilter = { search: '', status: '' };
 
 const OUTDATED = 'This child has left or changed teacher since booking, so this visit needs checking.';
 const NOT_EMAILED = 'The email to this teacher could not be sent, so please tell them about this visit.';
+const AWAY = 'The teacher is now away on this day, so this visit needs moving or cancelling. The parent has not been told.';
+const needsCheck = (a) => a.outdated || a.away || a.email_failed;
+const isAway = (dayId, teacherId) => data.absences.some((x) => x.day_id === dayId && x.teacher_id === teacherId);
 const classesOf = (a) => [a.is_class, a.i2a_class].filter(Boolean).join(', ');
 
 const brand = () =>
@@ -106,6 +109,7 @@ function signIn(error) {
 
 const checkPill = (a) => [
   a.outdated ? h('span', { class: 'pill bad', title: OUTDATED }, 'Check') : null,
+  a.away ? h('span', { class: 'pill bad', title: AWAY }, 'Teacher away') : null,
   a.email_failed ? h('span', { class: 'pill bad', title: NOT_EMAILED }, 'Teacher not emailed') : null,
 ];
 
@@ -125,6 +129,7 @@ function details(a) {
       row('Mobile', h('a', { href: `tel:${a.phone.replace(/[^\d+]/g, '')}` }, a.phone)),
       row('Note', a.notes)),
     a.outdated ? h('p', { class: 'err' }, OUTDATED) : null,
+    a.away ? h('p', { class: 'err' }, AWAY) : null,
     a.email_failed ? h('p', { class: 'err' }, NOT_EMAILED) : null,
     h('div', {}, h('button', {
       class: 'btn sm danger',
@@ -145,8 +150,8 @@ function tasks() {
   const noEmail = data.teachers.filter((t) => !t.email).length;
   const noRoom = data.teachers.filter((t) => !t.room).length;
   const noTeacher = data.classes.filter((c) => !c.teacher_id).length;
-  const toCheck = data.appointments.filter((a) => a.outdated || a.email_failed).length;
-  const notEmailed = data.families.filter((f) => f.contacts.some((k) => k.email && !k.invited_at)).length;
+  const toCheck = data.appointments.filter(needsCheck).length;
+  const notEmailed = data.families.filter(notEmailedYet).length;
   const list = [
     !data.families.length && ['Import your student list', 'Import', () => show('families')],
     !data.days.length && ['Add the consultation days', 'Add days', () => openSetup('days')],
@@ -192,7 +197,8 @@ function planView() {
   for (const a of appointments) for (let start = a.start_min; start < a.start_min + a.minutes; start += STEP) at.set(`${a.teacher_id}:${start}`, a);
   // Each teacher's times by when they start, as teachers can have visits of different lengths.
   const columns = teachers.map((t) => ({ teacher: t, times: new Map(timesOn(day, visitLength(t), (start) => at.get(`${t.id}:${start}`)).map((slot) => [slot.start, slot])) }));
-  const free = columns.flatMap(({ times }) => [...times.values()]).filter((slot) => !slot.by && !slot.short).length;
+  const away = new Set(teachers.filter((t) => isAway(dayId, t.id)).map((t) => t.id));
+  const free = columns.filter(({ teacher }) => !away.has(teacher.id)).flatMap(({ times }) => [...times.values()]).filter((slot) => !slot.by && !slot.short).length;
   const now = minutesNow(day);
 
   const cell = (teacher, { start, end, by, short }) => {
@@ -202,6 +208,7 @@ function planView() {
         h('b', {}, by.child_name), h('div', { class: 'sub' }, [time(start), by.parent_name, by.subject !== 'both' && SUBJECTS[by.subject]].filter(Boolean).join(', ')),
         planTeacher && h('div', {}, [by.phone, classesOf(by), by.notes].filter(Boolean).join(' · ')), checkPill(by)));
     }
+    if (away.has(teacher.id)) return h('td', { ...props, class: 'away' });
     if (short) return h('td', props);
     return h('td', props, h('button', {
       class: `cell ${by ? 'blocked' : 'free'}`,
@@ -220,8 +227,9 @@ function planView() {
       start % 10 === 0 && h('th', { scope: 'row', rowspan: 10 / STEP, class: now >= start && now < start + 10 && 'now' }, time(start)),
       columns.map(({ teacher, times }) => times.has(start) && cell(teacher, times.get(start)))));
   }
+  const awayOnDay = data.teachers.filter((t) => isAway(dayId, t.id));
   const stat = (label, value) => h('div', { class: 'stat' }, h('span', { class: 'small muted' }, label), h('strong', {}, value));
-  const children = data.families.flatMap((f) => f.children);
+  const children = data.families.flatMap((f) => f.children).filter((s) => s.status !== 'away');
   return [
     h('div', { class: 'head' },
       h('div', {}, h('h1', {}, 'Day plan'), h('p', { class: 'muted' }, [date(day.day), planTeacher && teachers[0]?.name].filter(Boolean).join(', '))),
@@ -234,8 +242,10 @@ function planView() {
         h('button', { class: 'chip', 'aria-pressed': String(d.id === dayId), onclick: () => { dayId = d.id; render(); } }, date(d.day, 'short')))),
       select({ 'aria-label': 'Teacher', onchange: (event) => { planTeacher = event.target.value; render(); } },
         [['', 'All teachers'], ...data.teachers.map((t) => [t.id, t.name])], planTeacher)),
+    awayOnDay.length > 0 && h('p', { class: 'note noprint' }, `Away this day: ${awayOnDay.map((t) => t.name).join(', ')}. Parents cannot book them. `,
+      h('button', { class: 'link', onclick: () => openSetup('away') }, 'Change')),
     h('div', { class: 'stats noprint' },
-      stat('Children booked, all days', `${children.filter((s) => s.booked).length} of ${children.length}`),
+      stat('Children booked, all days', `${children.filter((s) => s.status === 'booked').length} of ${children.length}`),
       stat('Visits this day', appointments.length),
       stat('Free times this day', free),
       stat('First and last visit', appointments.length
@@ -244,7 +254,7 @@ function planView() {
     h('div', { class: 'key noprint' }, h('span', {}, h('i', { class: 'both' }), 'Both subjects together'), h('span', {}, h('i'), 'One subject'),
       h('span', {}, h('i', { class: 'blocked' }), 'Blocked'), h('span', {}, 'Press a booking for details, or an empty time to block it for a break.')),
     h('div', { class: 'tablebox planbox' }, h('table', { class: 'plan' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), teachers.map((t) => h('th', { scope: 'col' }, t.name, t.room ? h('small', {}, t.room) : h('small', { class: 'noprint' }, 'No room set'))))),
+      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), teachers.map((t) => h('th', { scope: 'col' }, t.name, away.has(t.id) ? h('small', {}, 'Away') : t.room ? h('small', {}, t.room) : h('small', { class: 'noprint' }, 'No room set'))))),
       h('tbody', {}, rows))),
   ];
 }
@@ -285,7 +295,7 @@ function filtered() {
   const words = filter.search.toLowerCase().split(/\s+/).filter(Boolean);
   return data.appointments.filter((a) => {
     const text = [a.child_name, a.parent_name, a.phone, a.phone.replace(/\s/g, ''), a.is_class, a.i2a_class].join(' ').toLowerCase();
-    return (!filter.check || a.outdated || a.email_failed) && (!filter.day || a.day_id === Number(filter.day)) && (!filter.teacher || a.teacher_id === Number(filter.teacher)) && words.every((w) => text.includes(w));
+    return (!filter.check || needsCheck(a)) && (!filter.day || a.day_id === Number(filter.day)) && (!filter.teacher || a.teacher_id === Number(filter.teacher)) && words.every((w) => text.includes(w));
   });
 }
 
@@ -339,7 +349,7 @@ function bookingsView() {
       h('label', { class: 'field' }, 'Day', select({ onchange: update('day') }, [['', 'All days'], ...data.days.map((d) => [d.id, date(d.day, 'short')])], filter.day)),
       h('label', { class: 'field' }, 'Teacher', select({ onchange: update('teacher') }, [['', 'All teachers'], ...data.teachers.map((t) => [t.id, t.name])], filter.teacher))),
     // Only when some need it, or while that filter is on, so it can always be turned off.
-    (filter.check || data.appointments.some((a) => a.outdated || a.email_failed)) && h('div', { class: 'chips noprint' },
+    (filter.check || data.appointments.some(needsCheck)) && h('div', { class: 'chips noprint' },
       [['', 'All'], ['1', 'Needs checking']].map(([value, label]) =>
         h('button', { class: 'chip', 'aria-pressed': String(filter.check === value), onclick: () => { filter.check = value; render(); } }, label))),
     h('div', { class: 'tablebox' }, h('table', { class: 'cards' },
@@ -350,14 +360,23 @@ function bookingsView() {
 // ---------------------------------------------------------------- Families
 
 const childName = (s) => `${s.first_name} ${s.last_name}`.trim();
-const waiting = (family) => family.children.filter((s) => !s.booked).length;
+const waiting = (family) => family.children.filter((s) => s.status === 'waiting').length;
+/** Families where every child's teachers are away have nothing to book, so they are not chased. */
+const nothingToBook = (family) => family.children.every((s) => s.status === 'away');
+const notEmailedYet = (f) => !nothingToBook(f) && f.contacts.some((k) => k.email && !k.invited_at);
+const CHILD_STATUS = { booked: ['done', 'Booked'], waiting: ['todo', 'Not booked'], away: ['todo', 'Teacher away'] };
+const childPill = (s) => {
+  const [look, label] = s.status === 'waiting' && s.booked ? ['todo', 'One more to book'] : CHILD_STATUS[s.status];
+  return h('span', { class: `pill ${look}` }, label);
+};
 const mobileOf = (k) => k.mobile || k.mobile2;
 
 const STATUSES = {
   '': ['All', () => true],
   waiting: ['Not booked', (f) => waiting(f) > 0],
-  booked: ['Booked', (f) => waiting(f) === 0],
-  notemailed: ['Not emailed', (f) => f.contacts.some((k) => k.email && !k.invited_at)],
+  booked: ['Booked', (f) => waiting(f) === 0 && !nothingToBook(f)],
+  away: ['Teacher away', nothingToBook],
+  notemailed: ['Not emailed', notEmailedYet],
   noemail: ['No email address', (f) => !f.contacts.some((k) => k.email)],
 };
 
@@ -400,7 +419,7 @@ function familyRows() {
   const list = shownFamilies();
   if (!list.length) return [h('tr', {}, h('td', { colspan: 3, class: 'muted' }, data.families.length ? 'No families match. Try another search or show all.' : 'No families yet. Import your student list to begin.'))];
   return list.map((f) => h('tr', {},
-    h('td', {}, f.children.map((s) => h('div', { class: 'kid' }, h('strong', {}, childName(s)), h('span', { class: `pill ${s.booked ? 'done' : 'todo'}` }, s.booked ? 'Booked' : 'Not booked')))),
+    h('td', {}, f.children.map((s) => h('div', { class: 'kid' }, h('strong', {}, childName(s)), childPill(s)))),
     h('td', { 'data-label': 'Parents' }, f.contacts.map((k) => h('div', { class: 'contact' },
       h('div', {}, k.name, h('div', { class: 'small muted' }, [mobileOf(k) || 'No mobile', k.email || 'No email'].join(' · '))), k.email && invite(f, k)))),
     h('td', {}, h('button', { class: 'btn sm sec', 'aria-label': `Edit ${f.children.map(childName).join(' and ')}`, onclick: () => editFamily(f) }, 'Edit'))));
@@ -419,9 +438,10 @@ function familiesView() {
     onchange: () => { checkList(file.files[0]); file.value = ''; },
   });
   const children = data.families.flatMap((f) => f.children);
+  const toBook = children.filter((s) => s.status !== 'away');
   return [
     h('div', { class: 'head' },
-      h('div', {}, h('h1', {}, 'Families'), h('p', { class: 'muted' }, `${plural(data.families.length, 'family', 'families')}, ${children.filter((s) => s.booked).length} of ${children.length} children booked`)),
+      h('div', {}, h('h1', {}, 'Families'), h('p', { class: 'muted' }, `${plural(data.families.length, 'family', 'families')}, ${toBook.filter((s) => s.status === 'booked').length} of ${toBook.length} children booked`)),
       h('div', { class: 'actions' }, file,
         h('button', { class: `btn sm ${children.length ? 'sec' : ''}`, onclick: () => file.click() }, 'Import student list'),
         h('button', { class: 'btn sm sec', onclick: () => editFamily() }, 'Add a family'),
@@ -521,7 +541,7 @@ function editFamily(family) {
 
 // ---------------------------------------------------------------- Setup
 
-const TABS = { booking: 'Booking', days: 'Days', teachers: 'Teachers', classes: 'Classes', email: 'Test email' };
+const TABS = { booking: 'Booking', days: 'Days', teachers: 'Teachers', away: 'Teachers away', classes: 'Classes', email: 'Test email' };
 
 const field = (label, input) => h('label', { class: 'field' }, h('span', {}, label), input);
 const named = (label, input) => { input.setAttribute('aria-label', label); return field(label, input); };
@@ -685,6 +705,30 @@ function bookingSettings() {
   return { form, changed };
 }
 
+/** One day with the teachers who are away on it. Each change is saved straight away. */
+function awayDay(day) {
+  const away = data.teachers.filter((t) => isAway(day.id, t.id));
+  const set = (teacher, gone) => change('POST', 'absences', { dayId: day.id, teacherId: teacher.id, away: gone },
+    `${teacher.name} is ${gone ? 'away' : 'available again'} on ${date(day.day)}.`, { label: 'Undo', run: () => set(teacher, !gone) });
+  const choice = select({ 'aria-label': `Teacher who is away on ${date(day.day)}`, required: true },
+    [['', 'Choose a teacher'], ...data.teachers.filter((t) => !away.includes(t)).map((t) => [t.id, t.name])]);
+  return h('section', { class: 'stack awayday', 'aria-label': date(day.day) },
+    h('h3', {}, date(day.day)),
+    away.length ? h('ul', {}, away.map((t) => h('li', {}, h('span', {}, t.name),
+      h('button', { class: 'link', 'aria-label': `${t.name} is available again on ${date(day.day)}`, onclick: () => set(t, false) }, 'Available again')))) : h('p', { class: 'small muted' }, 'All teachers are available.'),
+    h('form', {
+      class: 'actions',
+      onsubmit: async (event) => {
+        event.preventDefault();
+        const teacher = data.teachers.find((t) => t.id === Number(choice.value));
+        const booked = data.appointments.filter((a) => a.day_id === day.id && a.teacher_id === teacher.id).length;
+        if (booked && !(await ask(`Mark ${teacher.name} as away?`,
+          `${plural(booked, 'visit is', 'visits are')} already booked with them on this day. Nothing is cancelled and parents are not told, so please contact them. The visits are marked in All bookings.`, 'Yes, mark as away'))) return;
+        set(teacher, true);
+      },
+    }, choice, h('button', { class: 'btn sm sec' }, 'Mark as away')));
+}
+
 function emailTest() {
   const to = h('input', { type: 'email', required: true, maxlength: 120, placeholder: 'you@example.com' });
   const send = h('button', { class: 'btn sm' }, 'Send a test email');
@@ -714,6 +758,8 @@ function setupView() {
     booking: () => card('Booking', '', editor(bookingSettings())),
     days: () => card('Consultation days', 'Start, finish and break times go in 10-minute steps. Leave the break empty if there is none. Parents see it as the Salah break and cannot book during it. Removing a day that has passed clears its bookings.', editor(listEditor('days'))),
     teachers: () => card('Teachers', 'Parents who have booked see the room. Teachers with an email address are emailed when a visit is booked or cancelled.', editor(listEditor('teachers'))),
+    away: () => card('Teachers who are away', 'Parents cannot book a teacher on a day they are away, and are told that the teacher is not available. If a child has another teacher, that visit can still be booked.',
+      data.days.length ? data.days.map(awayDay) : h('p', { class: 'note' }, 'Add the consultation days first.')),
     classes: () => ['is', 'i2a'].map((subject) => card(`${SUBJECTS[subject]} classes`, 'A new teacher applies to new bookings only.', editor(listEditor('classes', subject)))),
     email: () => card('Send a test email', 'Check that the portal can email parents. It should arrive within a few minutes, so look in your junk folder too.', emailTest()),
   }[setupTab]();

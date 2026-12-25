@@ -10,6 +10,7 @@ Parents sign in with their email address and a code sent to it, see their own ch
 - **Same teacher for both:** one 10-minute visit covering both subjects.
 - **Different teachers:** two visits of 6 minutes, chosen one teacher at a time and never overlapping. Nothing is booked until the parent checks both and confirms.
 - The office can change both lengths in Setup. Time is stored in steps of 2 minutes, so visits of different lengths follow each other without gaps.
+- **A teacher who is away:** parents cannot book them on that day and are told why. The child's other teacher can still be booked. If the teacher is there on another day, the visit is offered on that day, also to a child who has already booked their other visit.
 - Booked times are greyed out for everyone else, and update every 10 seconds. The database refuses bookings that overlap, even if two parents confirm at the same moment.
 - A family cannot be booked with two teachers at once, including for brothers and sisters.
 - Parents can sign in again to see or cancel a booking. A teacher whose email address is in Setup is emailed when a visit with them is booked or cancelled. If that email fails, the booking still stands and is marked for the office.
@@ -19,7 +20,7 @@ Parents sign in with their email address and a code sent to it, see their own ch
 - **Day plan:** what still needs doing, then every teacher side by side or one at a time, with a print version. Press an empty time to block it for one teacher. It also prints a page for each teacher with their booked visits.
 - **All bookings:** search, filter, print, or download for Excel.
 - **Families:** import the student list, see who has not booked yet, and email each parent the link, with a note of who has been emailed. It warns when sign-in emails are not going out.
-- **Setup:** teachers with their rooms and email addresses, classes, consultation days with a break for everyone, and opening or closing booking.
+- **Setup:** teachers with their rooms and email addresses, classes, consultation days with a break for everyone, teachers who are away on a day, and opening or closing booking.
 
 ### The student list
 

@@ -1,22 +1,37 @@
-import { type Day, type Settings, STEP, stepsIn, today } from './bookings';
+import { type Absence, bookableVisits, type Day, type Settings, STEP, stepsIn, type Subject, today, visitsFor } from './bookings';
 import { batch, isBrokenReference, isDuplicate, q, run, sql } from './db';
 import { type Body, EMAIL, integer, text, UserError } from './input';
 
+interface ClassRow {
+  id: number | null;
+  teacher_id: number | null;
+}
+
+interface ChildRow {
+  id: number;
+  family_id: number;
+  is_class_id: number | null;
+  i2a_class_id: number | null;
+  booked: number;
+}
+
 export async function overview() {
-  const [[settings], teachers, classes, days, appointments, blocked, families, contacts, children, [codes]] = await batch<
-    [Settings, unknown, unknown, Day, unknown, unknown, { id: number }, { family_id: number }, { family_id: number }, { failed: number }]
+  const [[settings], teachers, classes, days, absences, appointments, blocked, families, contacts, children, [codes]] = await batch<
+    [Settings, unknown, ClassRow, Day, Absence, { child_id: number; subject: Subject | 'both' }, unknown, { id: number }, { family_id: number }, ChildRow, { failed: number }]
   >([
     sql('SELECT title, booking_open, single_minutes, combined_minutes FROM settings'),
     sql('SELECT id, name, room, email FROM teachers ORDER BY name'),
     sql('SELECT id, name, subject, teacher_id FROM classes ORDER BY subject, name'),
     sql('SELECT id, day, start_min, end_min, break_start, break_end FROM days ORDER BY day'),
+    sql('SELECT day_id, teacher_id FROM absences'),
     sql(
       `SELECT a.id, a.booking_id, a.day_id, a.teacher_id, a.subject, a.start_min, a.minutes, d.day,
-              t.name AS teacher_name, t.room, i.name AS is_class, m.name AS i2a_class, s.family_id,
+              t.name AS teacher_name, t.room, i.name AS is_class, m.name AS i2a_class, s.family_id, s.id AS child_id,
               s.first_name || ' ' || s.last_name AS child_name, b.parent_name, b.phone, b.notes, a.email_failed,
               -- The child has left, or moved to another teacher, since this was booked.
               s.active = 0 OR (a.subject <> 'i2a' AND i.teacher_id IS NOT a.teacher_id)
-                OR (a.subject <> 'is' AND m.teacher_id IS NOT a.teacher_id) AS outdated
+                OR (a.subject <> 'is' AND m.teacher_id IS NOT a.teacher_id) AS outdated,
+              EXISTS (SELECT 1 FROM absences x WHERE x.day_id = a.day_id AND x.teacher_id = a.teacher_id) AS away
          FROM appointments a
          JOIN bookings b ON b.id = a.booking_id
          JOIN children s ON s.id = b.child_id
@@ -39,12 +54,24 @@ export async function overview() {
     sql('SELECT COUNT(*) AS failed FROM code_requests WHERE failed = 1 AND at > ?', [Date.now() - 24 * 60 * 60 * 1000]),
   ]);
   const contactsOf = Map.groupBy(contacts, (k) => k.family_id);
-  const childrenOf = Map.groupBy(children, (s) => s.family_id);
+  const teacherOf = new Map(classes.map((c) => [c.id, c.teacher_id]));
+  const bookedFor = Map.groupBy(appointments, (a) => a.child_id);
+  const childrenOf = Map.groupBy(
+    children.map((s) => {
+      const needs = { is_class: s.is_class_id, is_teacher: teacherOf.get(s.is_class_id) ?? null, i2a_class: s.i2a_class_id, i2a_teacher: teacherOf.get(s.i2a_class_id) ?? null };
+      const { visits, unavailable } = bookableVisits(visitsFor(needs, settings), (bookedFor.get(s.id) ?? []).map((a) => a.subject), days, absences);
+      // 'away' means that there is nothing to book, as every teacher this child needs is away.
+      const status = visits.length ? 'waiting' : s.booked ? 'booked' : unavailable.length ? 'away' : 'waiting';
+      return { ...s, status };
+    }),
+    (s) => s.family_id,
+  );
   return {
     settings,
     teachers,
     classes,
     days,
+    absences,
     appointments,
     blocked,
     failedEmails: codes.failed,
@@ -200,4 +227,16 @@ export async function setBlocked(body: Body): Promise<void> {
       reference: 'That teacher no longer exists. Please refresh the page.',
     },
   );
+}
+
+/** Marks a teacher as away on a day, or as there again. Visits already booked stay, marked for the office to sort out. */
+export async function setAway(body: Body): Promise<void> {
+  const key = [integer(body.dayId, 'a day'), integer(body.teacherId, 'a teacher')];
+  if (body.away !== true) {
+    await run('DELETE FROM absences WHERE day_id = ? AND teacher_id = ?', key);
+    return;
+  }
+  await guarded(run('INSERT INTO absences (day_id, teacher_id) VALUES (?, ?) ON CONFLICT DO NOTHING', key), {
+    reference: 'That day or teacher no longer exists. Please refresh the page.',
+  });
 }
