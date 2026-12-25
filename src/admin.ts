@@ -1,4 +1,4 @@
-import { type Day, type Settings, SLOT_MINUTES, today } from './bookings';
+import { type Day, type Settings, STEP, stepsIn, today } from './bookings';
 import { batch, isBrokenReference, isDuplicate, q, run, sql } from './db';
 import { type Body, EMAIL, integer, text, UserError } from './input';
 
@@ -6,12 +6,12 @@ export async function overview() {
   const [[settings], teachers, classes, days, appointments, blocked, families, contacts, children, [codes]] = await batch<
     [Settings, unknown, unknown, Day, unknown, unknown, { id: number }, { family_id: number }, { family_id: number }, { failed: number }]
   >([
-    sql('SELECT title, booking_open, combined_slots FROM settings'),
+    sql('SELECT title, booking_open, single_minutes, combined_minutes FROM settings'),
     sql('SELECT id, name, room, email FROM teachers ORDER BY name'),
     sql('SELECT id, name, subject, teacher_id FROM classes ORDER BY subject, name'),
     sql('SELECT id, day, start_min, end_min, break_start, break_end FROM days ORDER BY day'),
     sql(
-      `SELECT a.id, a.booking_id, a.day_id, a.teacher_id, a.subject, a.start_min, a.slots, d.day,
+      `SELECT a.id, a.booking_id, a.day_id, a.teacher_id, a.subject, a.start_min, a.minutes, d.day,
               t.name AS teacher_name, t.room, i.name AS is_class, m.name AS i2a_class, s.family_id,
               s.first_name || ' ' || s.last_name AS child_name, b.parent_name, b.phone, b.notes, a.email_failed,
               -- The child has left, or moved to another teacher, since this was booked.
@@ -69,11 +69,12 @@ export async function guarded<T>(work: Promise<T>, messages: { duplicate?: strin
 
 export async function saveSettings(body: Body): Promise<void> {
   const title = text(body.title, 'a title', 80);
-  if (body.combinedSlots !== 1 && body.combinedSlots !== 2) throw new UserError(400, 'Please choose 10 or 20 minutes.');
-  await run('UPDATE settings SET title = ?, booking_open = ?, combined_slots = ?', [
+  const lengths = [body.singleMinutes, body.combinedMinutes].map((value) => integer(value, 'how long a visit is'));
+  if (lengths.some((minutes) => minutes < 4 || minutes > 30 || minutes % STEP)) throw new UserError(400, 'Please choose an even number of minutes, from 4 to 30.');
+  await run('UPDATE settings SET title = ?, booking_open = ?, single_minutes = ?, combined_minutes = ?', [
     title,
     body.open === true ? 1 : 0,
-    body.combinedSlots,
+    ...lengths,
   ]);
 }
 
@@ -106,17 +107,20 @@ export async function saveClass(body: Body): Promise<void> {
   await guarded(run('INSERT INTO classes (name, subject, teacher_id) VALUES (?, ?, ?)', [name, body.subject, teacherId]), messages);
 }
 
+/** Days and breaks start and finish on a 10-minute mark. */
+const DAY_MARK = 10;
+
 export async function saveDay(body: Body): Promise<void> {
   const date = text(body.day, 'a date', 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) throw new UserError(400, 'Please enter a date.');
   const start = integer(body.start, 'a start time');
   const end = integer(body.end, 'a finish time');
-  if (start < 0 || end > 24 * 60 || start >= end || start % SLOT_MINUTES || end % SLOT_MINUTES) {
+  if (start < 0 || end > 24 * 60 || start >= end || start % DAY_MARK || end % DAY_MARK) {
     throw new UserError(400, 'Start and finish must be on a 10-minute mark, with the finish after the start.');
   }
   const breakStart = integer(body.breakStart ?? 0, 'when the break starts');
   const breakEnd = integer(body.breakEnd ?? 0, 'when the break ends');
-  if ((breakStart || breakEnd) && (breakStart <= start || breakEnd >= end || breakStart >= breakEnd || breakStart % SLOT_MINUTES || breakEnd % SLOT_MINUTES)) {
+  if ((breakStart || breakEnd) && (breakStart <= start || breakEnd >= end || breakStart >= breakEnd || breakStart % DAY_MARK || breakEnd % DAY_MARK)) {
     throw new UserError(400, 'The break needs a start and an end, on 10-minute marks and between the start and finish of the day.');
   }
   const messages = { duplicate: 'That date has already been added.' };
@@ -126,8 +130,8 @@ export async function saveDay(body: Body): Promise<void> {
   }
   const id = integer(body.id, 'a day');
   const stranded = `SELECT COUNT(*) AS affected FROM appointments a JOIN days d ON d.id = a.day_id
-    WHERE d.id = ? AND (d.day <> ? OR a.start_min < ? OR a.start_min + a.slots * ${SLOT_MINUTES} > ?
-      OR (a.start_min < ? AND a.start_min + a.slots * ${SLOT_MINUTES} > ?))`;
+    WHERE d.id = ? AND (d.day <> ? OR a.start_min < ? OR a.start_min + a.minutes > ?
+      OR (a.start_min < ? AND a.start_min + a.minutes > ?))`;
   const outside = [id, date, start, end, breakEnd, breakStart];
   // The check is part of the change itself, so a booking made at the same moment is never left outside the day.
   const [saved] = await guarded(
@@ -168,25 +172,32 @@ export async function remove(table: keyof typeof IN_USE, id: number): Promise<vo
   await guarded(run(`DELETE FROM ${table} WHERE id = ?`, [id]), { reference: IN_USE[table] });
 }
 
-/** Blocks a slot for a break, or opens it again. Booked slots are never touched. */
+/** Blocks some of a teacher's time, or opens it again. Booked visits are never touched. */
 export async function setBlocked(body: Body): Promise<void> {
   const dayId = integer(body.dayId, 'a day');
   const teacherId = integer(body.teacherId, 'a teacher');
   const start = integer(body.start, 'a time');
+  const minutes = integer(body.minutes, 'how long to block');
+  if (start % STEP || minutes % STEP || minutes < STEP || minutes > 60) throw new UserError(400, 'That time is not part of this day.');
+  const end = start + minutes;
   if (body.blocked !== true) {
-    await run('DELETE FROM taken_slots WHERE day_id = ? AND teacher_id = ? AND start_min = ? AND appointment_id IS NULL', [
+    await run('DELETE FROM taken_slots WHERE day_id = ? AND teacher_id = ? AND start_min >= ? AND start_min < ? AND appointment_id IS NULL', [
       dayId,
       teacherId,
       start,
+      end,
     ]);
     return;
   }
   const [day] = await q<Day>('SELECT start_min, end_min, break_start, break_end FROM days WHERE id = ?', [dayId]);
-  if (!day || start < day.start_min || start >= day.end_min || (start >= day.break_start && start < day.break_end) || start % SLOT_MINUTES) {
+  if (!day || start < day.start_min || end > day.end_min || (start < day.break_end && end > day.break_start)) {
     throw new UserError(400, 'That time is not part of this day.');
   }
-  await guarded(run('INSERT INTO taken_slots (day_id, teacher_id, start_min) VALUES (?, ?, ?)', [dayId, teacherId, start]), {
-    duplicate: 'That slot has just been booked or blocked.',
-    reference: 'That teacher no longer exists. Please refresh the page.',
-  });
+  await guarded(
+    run('INSERT INTO taken_slots (day_id, teacher_id, start_min) SELECT ?, ?, value FROM json_each(?)', [dayId, teacherId, JSON.stringify(stepsIn(start, minutes))]),
+    {
+      duplicate: 'That time has just been booked or blocked.',
+      reference: 'That teacher no longer exists. Please refresh the page.',
+    },
+  );
 }

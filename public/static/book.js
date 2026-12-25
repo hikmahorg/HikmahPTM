@@ -1,4 +1,4 @@
-import { api, ask, date, dateTile, h, icon, inBreak, range, startsOn, SUBJECTS, time } from './common.js';
+import { api, ask, date, dateTile, h, icon, range, sessions, STEP, SUBJECTS, time, timesOn } from './common.js';
 
 const app = document.getElementById('app');
 let portal;
@@ -52,25 +52,27 @@ function go(nextChild, nextStep = 0) {
   render(true);
 }
 
-/** Whether a visit could start at this time: free, booked, short (runs into a booking or the break) or clash (you are with another teacher). */
+/** Whether a visit could start at this time: free, booked or clash (you are with another teacher). */
 function state(visit, day, start) {
-  if (!day || start < day.start_min || start >= day.end_min || inBreak(day, start)) return 'booked';
-  const times = Array.from({ length: visit.slots }, (_, i) => start + i * 10);
-  if (portal.isTaken(day.id, visit.teacherId, start)) return 'booked';
-  if (times.some((t) => t >= day.end_min || inBreak(day, t) || portal.isTaken(day.id, visit.teacherId, t))) return 'short';
-  if (times.some((t) => portal.isMine(day.id, t))) return 'clash';
-  const other = Object.entries(picks).find(([subject]) => subject !== visit.subject)?.[1];
-  return other && other.dayId === day.id && times.includes(other.start) ? 'clash' : 'free';
+  const end = start + visit.minutes;
+  if (!day || !sessions(day).some(([from, to]) => start >= from && end <= to)) return 'booked';
+  const steps = Array.from({ length: visit.minutes / STEP }, (_, i) => start + i * STEP);
+  if (steps.some((t) => portal.isTaken(day.id, visit.teacherId, t))) return 'booked';
+  if (steps.some((t) => portal.isMine(day.id, t))) return 'clash';
+  return child.visits.some((v) => {
+    const other = v.subject !== visit.subject && picks[v.subject];
+    return other && other.dayId === day.id && start < other.start + v.minutes && other.start < end;
+  }) ? 'clash' : 'free';
 }
 
-const minutes = (visit) => `${visit.slots * 10} minutes`;
+const minutes = (visit) => `${visit.minutes} minutes`;
 const dayOf = (id) => portal.days.find((d) => d.id === id);
 
 /** One visit with its date, as shown when checking a booking and once it is made. */
 const visitLine = (day, start, visit, teacher, ...extra) =>
   h('div', { class: 'visit' }, dateTile(day),
     h('div', {},
-      h('strong', {}, range(start, visit.slots)),
+      h('strong', {}, range(start, visit.minutes)),
       h('span', { class: 'sr' }, date(day)),
       h('span', {}, teacher),
       h('span', { class: 'small muted' }, SUBJECTS[visit.subject])),
@@ -139,16 +141,14 @@ function slotButton(visit, day, start) {
   const status = state(visit, day, start);
   const pick = picks[visit.subject];
   const chosen = pick?.dayId === day.id && pick.start === start;
-  const end = time(start + visit.slots * 10);
   // A time that touches the visit already chosen with the other teacher saves the family waiting.
   const near = child.visits.some((v) => {
     const other = v !== visit && picks[v.subject];
-    return other && other.dayId === day.id && (other.start + v.slots * 10 === start || start + visit.slots * 10 === other.start);
+    return other && other.dayId === day.id && (other.start + v.minutes === start || start + visit.minutes === other.start);
   });
   const label = {
-    free: near ? 'No waiting' : visit.slots > 1 ? `to ${end}` : '',
+    free: near ? 'No waiting' : `to ${time(start + visit.minutes)}`,
     booked: 'Booked',
-    short: 'Too short',
     clash: 'Your other visit',
   }[status];
   return h('button', {
@@ -165,7 +165,10 @@ function slotButton(visit, day, start) {
   }, h('b', {}, time(start)), (chosen || label) && h('span', {}, chosen ? 'Your choice' : label));
 }
 
-const freeOn = (visit, day) => startsOn(day).filter((start) => state(visit, day, start) === 'free').length;
+/** The times to show for a visit. Scraps of free time too short for it are left out. */
+const startsOn = (visit, day) =>
+  timesOn(day, visit.minutes, (start) => portal.isTaken(day.id, visit.teacherId, start)).filter((t) => !t.short).map((t) => t.start);
+const freeOn = (visit, day) => startsOn(visit, day).filter((start) => state(visit, day, start) === 'free').length;
 const hourName = (hour) => `${hour % 12 || 12} ${hour < 12 ? 'am' : 'pm'}`;
 
 /** Where the parent is in the booking, with a way back. */
@@ -181,16 +184,16 @@ function stepHeader(title, ...intro) {
 function timesStep() {
   const visit = child.visits[step];
   const day = dayOf(dayId);
-  const hours = Map.groupBy(startsOn(day), (start) => Math.floor(start / 60));
+  const hours = Map.groupBy(startsOn(visit, day), (start) => Math.floor(start / 60));
   const pick = picks[visit.subject];
   const before = child.visits.filter((v) => v !== visit && picks[v.subject]);
   return [
     stepHeader(`Choose a time with ${visit.teacherName}`,
       h('p', { class: 'muted' }, visit.subject === 'both'
-        ? `One ${visit.slots * 10}-minute visit for both Islamic Studies and Ilm to Amal.`
+        ? `One ${visit.minutes}-minute visit for both Islamic Studies and Ilm to Amal.`
         : `${SUBJECTS[visit.subject]}, ${minutes(visit)}.`)),
     before.map((v) => h('p', { class: 'note' }, `Your ${SUBJECTS[v.subject]} visit with ${v.teacherName}: `,
-      h('strong', {}, `${date(pickedDay(v).day, 'short')}, ${range(picks[v.subject].start, v.slots)}`), '.')),
+      h('strong', {}, `${date(pickedDay(v).day, 'short')}, ${range(picks[v.subject].start, v.minutes)}`), '.')),
     h('div', { class: 'days', role: 'group', 'aria-label': 'Day' }, portal.days.map((d) => {
       const free = freeOn(visit, d);
       return h('button', { type: 'button', class: 'day', 'aria-pressed': String(d.id === dayId), onclick: () => { dayId = d.id; render(); } },
@@ -207,7 +210,7 @@ function timesStep() {
     h('div', { class: 'footer' },
       message && h('p', { class: 'err', role: 'alert' }, message),
       h('p', { class: 'chosen', 'aria-live': 'polite' }, pick
-        ? h('strong', {}, `${date(dayOf(pick.dayId).day)}, ${range(pick.start, visit.slots)}`)
+        ? h('strong', {}, `${date(dayOf(pick.dayId).day)}, ${range(pick.start, visit.minutes)}`)
         : h('span', { class: 'muted' }, 'Tap a free time to choose it')),
       h('button', {
         type: 'button', class: 'btn', disabled: !pick,

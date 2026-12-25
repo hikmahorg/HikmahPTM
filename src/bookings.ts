@@ -4,14 +4,17 @@ import { sendVisit, type VisitDetails } from './email';
 import { OWN_FAMILIES, type Parent } from './families';
 import { type Body, integer, text, UserError } from './input';
 
-export const SLOT_MINUTES = 10;
+/** Time is booked in steps of 2 minutes, so 6 and 10-minute visits can follow each other without a gap. */
+export const STEP = 2;
 
 export type Subject = 'is' | 'i2a';
 
 export interface Settings {
   title: string;
   booking_open: number;
-  combined_slots: number;
+  /** How long a visit is for one subject, and when one teacher covers both. */
+  single_minutes: number;
+  combined_minutes: number;
 }
 
 export interface Day {
@@ -25,7 +28,7 @@ export interface Day {
 }
 
 export async function getSettings(): Promise<Settings> {
-  return (await q<Settings>('SELECT title, booking_open, combined_slots FROM settings'))[0];
+  return (await q<Settings>('SELECT title, booking_open, single_minutes, combined_minutes FROM settings'))[0];
 }
 
 /** Today's date where the school is, as YYYY-MM-DD. */
@@ -36,7 +39,7 @@ export function today(): string {
 export interface Visit {
   subject: Subject | 'both';
   teacherId: number;
-  slots: number;
+  minutes: number;
 }
 
 /**
@@ -45,17 +48,20 @@ export interface Visit {
  */
 export function visitsFor(
   child: { is_class: unknown; is_teacher: number | null; i2a_class: unknown; i2a_teacher: number | null },
-  combinedSlots: number,
+  settings: Settings,
 ): Visit[] {
   if ((child.is_class && !child.is_teacher) || (child.i2a_class && !child.i2a_teacher)) return [];
   if (child.is_teacher && child.is_teacher === child.i2a_teacher) {
-    return [{ subject: 'both', teacherId: child.is_teacher, slots: combinedSlots }];
+    return [{ subject: 'both', teacherId: child.is_teacher, minutes: settings.combined_minutes }];
   }
   const visits: Visit[] = [];
-  if (child.is_teacher) visits.push({ subject: 'is', teacherId: child.is_teacher, slots: 1 });
-  if (child.i2a_teacher) visits.push({ subject: 'i2a', teacherId: child.i2a_teacher, slots: 1 });
+  if (child.is_teacher) visits.push({ subject: 'is', teacherId: child.is_teacher, minutes: settings.single_minutes });
+  if (child.i2a_teacher) visits.push({ subject: 'i2a', teacherId: child.i2a_teacher, minutes: settings.single_minutes });
   return visits;
 }
+
+/** Every step of time that a visit takes up. */
+export const stepsIn = (start: number, minutes: number) => Array.from({ length: minutes / STEP }, (_, i) => start + i * STEP);
 
 /** Books every consultation one of this parent's own children needs. */
 export async function createBooking(parent: Parent, body: Body): Promise<void> {
@@ -73,7 +79,7 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
   if (!child) throw new UserError(404, 'That child is not on your family’s list. Please contact the school office.');
 
   // The school's records decide which teachers are seen. The browser only sends the times.
-  const needed = visitsFor(child, settings.combined_slots);
+  const needed = visitsFor(child, settings);
   if (!needed.length) throw new UserError(409, 'This child does not have a teacher set yet. Please contact the school office.');
 
   const choices = Array.isArray(body.appointments) ? (body.appointments as (Body | null)[]) : [];
@@ -92,13 +98,13 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
       !day ||
       day.day < today() ||
       start < day.start_min ||
-      start + need.slots * SLOT_MINUTES > day.end_min ||
-      (start < day.break_end && start + need.slots * SLOT_MINUTES > day.break_start) ||
-      start % SLOT_MINUTES !== 0
+      start + need.minutes > day.end_min ||
+      (start < day.break_end && start + need.minutes > day.break_start) ||
+      start % STEP !== 0
     ) {
       throw new UserError(400, 'That time is not available. Please choose another.');
     }
-    const times = Array.from({ length: need.slots }, (_, i) => start + i * SLOT_MINUTES);
+    const times = stepsIn(start, need.minutes);
     for (const time of times) {
       if (occupied.has(`${dayId}:${time}`)) {
         throw new UserError(400, 'Please choose two different times, as you cannot see both teachers at once.');
@@ -115,13 +121,13 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
   ];
   for (const a of appointments) {
     statements.push(
-      sql(`INSERT INTO appointments (booking_id, day_id, teacher_id, subject, start_min, slots) VALUES (${bookingId}, ?, ?, ?, ?, ?)`, [
+      sql(`INSERT INTO appointments (booking_id, day_id, teacher_id, subject, start_min, minutes) VALUES (${bookingId}, ?, ?, ?, ?, ?)`, [
         childId,
         a.dayId,
         a.teacherId,
         a.subject,
         a.start,
-        a.slots,
+        a.minutes,
       ]),
     );
     for (const time of a.times) {
@@ -154,7 +160,7 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
 /** What a teacher needs to know about each visit in the chosen bookings. */
 const visitsOf = (which: string, params: (string | number)[]) =>
   sql(
-    `SELECT a.id, a.subject, a.start_min, a.slots, d.day, t.name AS teacher, t.email, t.room,
+    `SELECT a.id, a.subject, a.start_min, a.minutes, d.day, t.name AS teacher, t.email, t.room,
             s.first_name || ' ' || s.last_name AS child, i.name AS is_class, m.name AS i2a_class, b.parent_name AS parent, b.notes
        FROM bookings b JOIN appointments a ON a.booking_id = b.id
        JOIN days d ON d.id = a.day_id JOIN teachers t ON t.id = a.teacher_id JOIN children s ON s.id = b.child_id
@@ -177,7 +183,7 @@ async function tellTeachers(news: 'booked' | 'cancelled', visits: VisitDetails[]
   );
 }
 
-/** Cancelling frees the slots straight away. */
+/** Cancelling frees the time straight away. */
 export async function cancelBooking(by: { bookingId: number } | { childId: number; parent: Parent }): Promise<void> {
   const [which, params]: [string, (string | number)[]] =
     'parent' in by

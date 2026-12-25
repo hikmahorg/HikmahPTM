@@ -146,7 +146,7 @@ interface BookedRow {
   subject: Subject | 'both';
   day: string;
   start_min: number;
-  slots: number;
+  minutes: number;
   teacher_name: string;
   room: string;
 }
@@ -157,7 +157,7 @@ export async function familyPage(parent: Parent) {
   const [[settings], days, children, booked, taken, mine] = await batch<
     [Settings, Day, ChildRow, BookedRow, { day_id: number; teacher_id: number; start_min: number }, { day_id: number; start_min: number }]
   >([
-    sql('SELECT title, booking_open, combined_slots FROM settings'),
+    sql('SELECT title, booking_open, single_minutes, combined_minutes FROM settings'),
     sql('SELECT id, day, start_min, end_min, break_start, break_end FROM days WHERE day >= ? ORDER BY day', [now]),
     sql(
       `SELECT s.id, s.first_name, s.last_name,
@@ -170,7 +170,7 @@ export async function familyPage(parent: Parent) {
       [parent.email],
     ),
     sql(
-      `SELECT b.child_id, a.subject, d.day, a.start_min, a.slots, t.name AS teacher_name, t.room
+      `SELECT b.child_id, a.subject, d.day, a.start_min, a.minutes, t.name AS teacher_name, t.room
          FROM children s JOIN bookings b ON b.child_id = s.id JOIN appointments a ON a.booking_id = b.id
          JOIN days d ON d.id = a.day_id JOIN teachers t ON t.id = a.teacher_id
         WHERE s.family_id IN ${OWN_FAMILIES} ORDER BY d.day, a.start_min`,
@@ -201,7 +201,7 @@ export async function familyPage(parent: Parent) {
         name: `${s.first_name} ${s.last_name}`.trim(),
         firstName: s.first_name,
         classes: [s.is_class, s.i2a_class].filter(Boolean).join(', '),
-        visits: visitsFor(s, settings.combined_slots).map((v) => ({ ...v, teacherName: names.get(v.teacherId) })),
+        visits: visitsFor(s, settings).map((v) => ({ ...v, teacherName: names.get(v.teacherId) })),
         appointments: booked.filter((a) => a.child_id === s.id),
       };
     }),

@@ -110,7 +110,8 @@ dialog .close { margin: -8px -8px 0 0; }
 .plan thead th:first-child { z-index: 3; }
 .plan .hour th, .plan .hour td { border-top: 1px solid #d9d0b6; }
 .plan tbody .now { background: var(--green); color: #fff; }
-.plan td { min-width: 158px; height: 48px; }
+.plan td { min-width: 158px; }
+.cell .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
 .plan .break td { height: auto; padding: 8px 12px; background: var(--soft-green); color: var(--green); font-size: 13px; font-weight: 600; }
 .sheets { display: none; }
 .cell { display: block; width: 100%; height: 100%; min-height: 42px; border: 0; border-radius: 9px; padding: 5px 10px; background: none; color: #5c6560; font: inherit; font-size: 12px; line-height: 1.35; text-align: left; cursor: pointer; }
@@ -198,8 +199,17 @@ dd { margin: 0; overflow-wrap: anywhere; }
   body { background: #fff; font-size: 11px; }
   .main, .wrap { padding: 0; min-height: 0; }
   .tablebox { border: 0; overflow: visible; max-height: none; }
-  .plan { width: 100%; }
-  .plan td { min-width: 0; height: auto; }
+  .plan { width: 100%; table-layout: fixed; }
+  .plan td { min-width: 0; height: auto !important; }
+  .plan tr { height: 7.4px; }
+  .plan td, .plan tbody th { padding: 0 2px; font-size: 9px; }
+  .plan thead th { padding: 3px 5px; font-size: 9px; white-space: normal; }
+  .plan thead th:first-child { width: 40px; padding: 3px 2px; font-size: 9px; }
+  .plan .break td { padding: 2px 6px; font-size: 10px; }
+  .plan .cell { height: auto; padding: 0 4px; border-radius: 3px; font-size: 8px; line-height: 1.2; }
+  .plan .cell.booked b { font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* One teacher has the width for each booking to go on one line. */
+  .plan:not(:has(thead th:nth-child(3))) .cell.booked { display: flex; align-items: center; gap: 14px; }
   .plan thead th, .plan tbody th, .plan thead th:first-child { position: static; }
   .cell { min-height: 0; padding: 2px 6px; }
   .cell.free { visibility: hidden; }

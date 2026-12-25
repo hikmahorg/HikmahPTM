@@ -1,15 +1,16 @@
 # Parent consultation booking
 
-Parents sign in with their email address and a code sent to it, see their own children and book 10-minute consultations. The school office sees every booking in an admin panel at `/admin`.
+Parents sign in with their email address and a code sent to it, see their own children and book consultations. The school office sees every booking in an admin panel at `/admin`.
 
 ## How booking works
 
 - The school loads the children, parents, classes and teachers. Parents never type these in, and see only their own children.
 - Every parent uses the same web address. They enter an email address the school has for them, are sent a 6-digit code, and stay signed in on that device for 30 days.
 - A code works once, for 10 minutes and five tries. An address can ask for 3 codes in 15 minutes and 8 in a day. An address the school does not have gets the same answer but no email, so nobody can find out who is listed.
-- **Same teacher for both:** one visit of two slots in a row (20 minutes), covering both subjects. The office can change this to one 10-minute slot in Setup.
-- **Different teachers:** two slots, chosen one teacher at a time and never at the same time. Nothing is booked until the parent checks both and confirms.
-- Booked slots are greyed out for everyone else, and update every 10 seconds. The database refuses a second booking of the same slot, even if two parents confirm at the same moment.
+- **Same teacher for both:** one 10-minute visit covering both subjects.
+- **Different teachers:** two visits of 6 minutes, chosen one teacher at a time and never overlapping. Nothing is booked until the parent checks both and confirms.
+- The office can change both lengths in Setup. Time is stored in steps of 2 minutes, so visits of different lengths follow each other without gaps.
+- Booked times are greyed out for everyone else, and update every 10 seconds. The database refuses bookings that overlap, even if two parents confirm at the same moment.
 - A family cannot be booked with two teachers at once, including for brothers and sisters.
 - Parents can sign in again to see or cancel a booking. A teacher whose email address is in Setup is emailed when a visit with them is booked or cancelled. If that email fails, the booking still stands and is marked for the office.
 

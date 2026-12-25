@@ -28,7 +28,7 @@ export interface VisitDetails {
   subject: 'is' | 'i2a' | 'both';
   day: string;
   start_min: number;
-  slots: number;
+  minutes: number;
   teacher: string;
   email: string;
   room: string;
@@ -49,7 +49,7 @@ export async function sendVisit(news: 'booked' | 'cancelled', visit: VisitDetail
   ].filter(Boolean);
   const intro = news === 'booked' ? 'A parent has booked a consultation with you.' : 'This consultation has been cancelled, so the time is free again.';
   const rows = [
-    ['When', `${day}, ${clock(visit.start_min)} to ${clock(visit.start_min + visit.slots * 10)}`],
+    ['When', `${day}, ${clock(visit.start_min)} to ${clock(visit.start_min + visit.minutes)}`],
     ['Child', visit.child.trim()],
     ['Subject', subjects.join(' and ')],
     ['Parent', visit.parent],
