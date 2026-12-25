@@ -8,14 +8,14 @@ Parents sign in with their email address and a code sent to it, see their own ch
 - Every parent uses the same web address. They enter an email address the school has for them, are sent a 6-digit code, and stay signed in on that device for 30 days.
 - A code works once, for 10 minutes and five tries. An address can ask for 3 codes in 15 minutes and 8 in a day. An address the school does not have gets the same answer but no email, so nobody can find out who is listed.
 - **Same teacher for both:** one visit of two slots in a row (20 minutes), covering both subjects. The office can change this to one 10-minute slot in Setup.
-- **Different teachers:** two slots, chosen separately, never at the same time.
+- **Different teachers:** two slots, chosen one teacher at a time and never at the same time. Nothing is booked until the parent checks both and confirms.
 - Booked slots are greyed out for everyone else, and update every 10 seconds. The database refuses a second booking of the same slot, even if two parents confirm at the same moment.
 - A family cannot be booked with two teachers at once, including for brothers and sisters.
 - Parents can sign in again to see or cancel a booking. A teacher whose email address is in Setup is emailed when a visit with them is booked or cancelled. If that email fails, the booking still stands and is marked for the office.
 
 ## Admin panel
 
-- **Day plan:** every teacher side by side, with a print version. Click a free slot to block it for a break.
+- **Day plan:** what still needs doing, then every teacher side by side or one at a time, with a print version. Press an empty time to block it for a break.
 - **All bookings:** search, filter, print, or download for Excel.
 - **Families:** import the student list, see who has not booked yet, and email each parent the link, with a note of who has been emailed. It warns when sign-in emails are not going out.
 - **Setup:** teachers with their rooms and email addresses, classes, consultation days, and opening or closing booking.
@@ -72,6 +72,6 @@ Two things to know:
 
 ## Changing the look
 
-Colours, type and shared components are in `public/static/theme.css`. Logos are in `public/static/brand/`.
+Colours, type and shared components are in `public/static/theme.css`, which matches the attendance portal. What only this portal has is in `public/static/portal.css`. Logos are in `public/static/brand/`.
 
 Never commit real pupil, parent or teacher details to this repository. They belong in the database only.
