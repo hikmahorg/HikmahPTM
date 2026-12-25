@@ -17,6 +17,8 @@
   // Publishing sets up this address and its certificate. It is the only address the portal has.
   "routes": [{ "pattern": "consultations.hikmahmk.org.uk", "custom_domain": true }],
   "workers_dev": false,
+  // Keeps the mail settings entered in the Cloudflare dashboard. Without this, publishing would delete them.
+  "keep_vars": true,
   // Test copies of other branches would share the live database, so they get no address.
   "preview_urls": false
 }

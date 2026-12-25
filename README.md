@@ -48,7 +48,7 @@ Children's details are stored in the D1 database `parent-consultation`, which is
 
 1. Merge the code into `main`.
 2. In the Cloudflare dashboard, open **Workers & Pages, Create application, GitHub** and choose this repository. Name the Worker `parent-consultations`, leave the build command empty, set the deploy command to `npx wrangler deploy`, and deploy. Every later change to `main` is then published by itself.
-3. Open the Worker, then **Settings, Variables and Secrets**. Add these, each with the type **Secret** so that later publishing keeps them:
+3. Open the Worker, then **Settings, Variables and Secrets**. Add these. The two passwords must have the type **Secret**:
 
    | Name | Value |
    | --- | --- |
