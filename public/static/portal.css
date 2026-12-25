@@ -111,6 +111,8 @@ dialog .close { margin: -8px -8px 0 0; }
 .plan .hour th, .plan .hour td { border-top: 1px solid #d9d0b6; }
 .plan tbody .now { background: var(--green); color: #fff; }
 .plan td { min-width: 158px; height: 48px; }
+.plan .break td { height: auto; padding: 8px 12px; background: var(--soft-green); color: var(--green); font-size: 13px; font-weight: 600; }
+.sheets { display: none; }
 .cell { display: block; width: 100%; height: 100%; min-height: 42px; border: 0; border-radius: 9px; padding: 5px 10px; background: none; color: #5c6560; font: inherit; font-size: 12px; line-height: 1.35; text-align: left; cursor: pointer; }
 .cell.free span { opacity: 0; }
 .cell.free:hover, .cell.free:focus-visible { background: var(--cream); }
@@ -201,6 +203,13 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .plan thead th, .plan tbody th, .plan thead th:first-child { position: static; }
   .cell { min-height: 0; padding: 2px 6px; }
   .cell.free { visibility: hidden; }
+  body:has(> .sheets) > :not(.sheets) { display: none !important; }
+  .sheets { display: block; font-size: 13px; }
+  .sheets section + section { break-before: page; }
+  .sheets h1 { font-size: 24px; }
+  .sheets p { margin: 4px 0 12px; }
+  .sheets td { vertical-align: top; }
+  .sheets .break td { background: var(--soft-green); font-weight: 600; }
   td, th { padding: 5px 8px; }
   tr { break-inside: avoid; }
   * { print-color-adjust: exact; }

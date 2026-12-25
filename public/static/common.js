@@ -81,6 +81,11 @@ export const minutesOf = (value) => {
   return hours * 60 + minutes;
 };
 
+/** Every time a visit could start on a day, leaving out the break. */
+export const startsOn = (day) =>
+  Array.from({ length: Math.ceil((day.end_min - day.start_min) / 10) }, (_, i) => day.start_min + i * 10).filter((start) => !inBreak(day, start));
+export const inBreak = (day, start) => start >= day.break_start && start < day.break_end;
+
 export function date(day, weekday = 'long') {
   return new Date(`${day}T12:00:00Z`).toLocaleDateString('en-GB', {
     weekday,

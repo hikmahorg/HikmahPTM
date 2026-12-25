@@ -15,10 +15,10 @@ Parents sign in with their email address and a code sent to it, see their own ch
 
 ## Admin panel
 
-- **Day plan:** what still needs doing, then every teacher side by side or one at a time, with a print version. Press an empty time to block it for a break.
+- **Day plan:** what still needs doing, then every teacher side by side or one at a time, with a print version. Press an empty time to block it for one teacher. It also prints a page for each teacher with their booked visits.
 - **All bookings:** search, filter, print, or download for Excel.
 - **Families:** import the student list, see who has not booked yet, and email each parent the link, with a note of who has been emailed. It warns when sign-in emails are not going out.
-- **Setup:** teachers with their rooms and email addresses, classes, consultation days, and opening or closing booking.
+- **Setup:** teachers with their rooms and email addresses, classes, consultation days with a break for everyone, and opening or closing booking.
 
 ### The student list
 

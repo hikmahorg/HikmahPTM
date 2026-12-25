@@ -1,4 +1,4 @@
-import { api, ask, date, h, icon, minutesOf, range, select, SUBJECTS, time } from './common.js';
+import { api, ask, date, h, icon, inBreak, minutesOf, range, select, startsOn, SUBJECTS, time } from './common.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('dialog');
@@ -181,7 +181,7 @@ function planView() {
   const at = new Map();
   for (const a of appointments) for (let i = 0; i < a.slots; i++) at.set(`${a.teacher_id}:${a.start_min + i * 10}`, a);
   const blocked = new Set(data.blocked.filter((b) => b.day_id === dayId && shown.has(b.teacher_id)).map((b) => `${b.teacher_id}:${b.start_min}`));
-  const total = ((day.end_min - day.start_min) / 10) * teachers.length;
+  const total = startsOn(day).length * teachers.length;
   const now = minutesNow(day);
 
   const cell = (teacher, start) => {
@@ -203,6 +203,10 @@ function planView() {
   };
   const rows = [];
   for (let start = day.start_min; start < day.end_min; start += 10) {
+    if (inBreak(day, start)) {
+      if (start === day.break_start) rows.push(h('tr', { class: 'break' }, h('th', { scope: 'row', class: now >= start && now < day.break_end && 'now' }, time(start)), h('td', { colspan: teachers.length }, `Salah break until ${time(day.break_end)}`)));
+      continue;
+    }
     rows.push(h('tr', { class: start % 60 === 0 && 'hour' }, h('th', { scope: 'row', class: now >= start && now < start + 10 && 'now' }, time(start)), teachers.map((teacher) => cell(teacher, start))));
   }
   const stat = (label, value) => h('div', { class: 'stat' }, h('span', { class: 'small muted' }, label), h('strong', {}, value));
@@ -210,7 +214,9 @@ function planView() {
   return [
     h('div', { class: 'head' },
       h('div', {}, h('h1', {}, 'Day plan'), h('p', { class: 'muted' }, [date(day.day), planTeacher && teachers[0]?.name].filter(Boolean).join(', '))),
-      h('button', { class: 'btn sm sec noprint', onclick: () => print() }, 'Print')),
+      h('div', { class: 'actions noprint' },
+        h('button', { class: 'btn sm', disabled: !appointments.length, title: !appointments.length && 'Nothing is booked yet', onclick: () => printSheets(day, teachers, appointments) }, planTeacher ? 'Print booked times' : 'Print each teacher’s times'),
+        h('button', { class: 'btn sm sec', onclick: () => print() }, 'Print day plan'))),
     tasks(),
     h('div', { class: 'planbar noprint' },
       h('div', { class: 'segments', role: 'group', 'aria-label': 'Day' }, data.days.map((d) =>
@@ -230,6 +236,30 @@ function planView() {
       h('thead', {}, h('tr', {}, h('th', {}, 'Time'), teachers.map((t) => h('th', { scope: 'col' }, t.name, t.room ? h('small', {}, t.room) : h('small', { class: 'noprint' }, 'No room set'))))),
       h('tbody', {}, rows))),
   ];
+}
+
+/** Prints a page for each teacher with their booked visits, to hand out on the day. Teachers with none are left out. */
+function printSheets(day, teachers, appointments) {
+  const visitsWith = Map.groupBy(appointments, (a) => a.teacher_id);
+  const row = (a) => h('tr', {},
+    h('td', { class: 'nowrap' }, h('strong', {}, range(a.start_min, a.slots))),
+    h('td', {}, h('strong', {}, a.child_name), h('div', {}, classesOf(a))),
+    h('td', {}, SUBJECTS[a.subject]),
+    h('td', {}, a.parent_name, h('div', {}, a.phone)),
+    h('td', {}, a.notes));
+  const pause = () => h('tr', { class: 'break' }, h('td', { colspan: 5 }, `${time(day.break_start)} to ${time(day.break_end)}: Salah break`));
+  const sheets = h('div', { class: 'sheets' }, teachers.filter((t) => visitsWith.has(t.id)).map((t) => {
+    const visits = visitsWith.get(t.id);
+    const before = visits.filter((a) => a.start_min < day.break_start);
+    return h('section', {},
+      h('h1', {}, t.name),
+      h('p', {}, [date(day.day), t.room, plural(visits.length, 'visit')].filter(Boolean).join(', ')),
+      h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Child', 'Subject', 'Parent', 'Note'].map((text) => h('th', { scope: 'col' }, text)))),
+        h('tbody', {}, before.map(row), day.break_end > 0 && pause(), visits.slice(before.length).map(row))));
+  }));
+  document.body.append(sheets);
+  addEventListener('afterprint', () => sheets.remove(), { once: true });
+  print();
 }
 
 function block(teacher, start, blocked) {
@@ -504,12 +534,19 @@ const LISTS = {
     },
   },
   days: {
-    noun: 'day', key: 'day', heads: ['Date', 'Start', 'Finish'],
+    noun: 'day', key: 'day', heads: ['Date', 'Start', 'Finish', 'Break from', 'Break to'],
     line(item) {
       const day = h('input', { type: 'date', required: true, value: item?.day ?? '' });
       const start = h('input', { type: 'time', step: 600, required: true, value: item ? time(item.start_min) : '' });
       const end = h('input', { type: 'time', step: 600, required: true, value: item ? time(item.end_min) : '' });
-      return { inputs: [day, start, end], read: () => ({ day: day.value, start: minutesOf(start.value), end: minutesOf(end.value) }) };
+      const breaks = [item?.break_start, item?.break_end].map((at) => h('input', { type: 'time', step: 600, value: at ? time(at) : '' }));
+      return {
+        inputs: [day, start, end, ...breaks],
+        read: () => {
+          const [breakStart, breakEnd] = breaks.map((input) => (input.value ? minutesOf(input.value) : 0));
+          return { day: day.value, start: minutesOf(start.value), end: minutesOf(end.value), breakStart, breakEnd };
+        },
+      };
     },
   },
 };
@@ -661,7 +698,7 @@ function setupView() {
   const editor = (made) => { editors.push(made); return made.form; };
   const page = {
     booking: () => card('Booking', '', editor(bookingSettings())),
-    days: () => card('Consultation days', 'Times are split into 10-minute slots. Removing a day that has passed clears its bookings.', editor(listEditor('days'))),
+    days: () => card('Consultation days', 'Times are split into 10-minute slots. Leave the break empty if there is none. Parents see it as the Salah break and cannot book during it. Removing a day that has passed clears its bookings.', editor(listEditor('days'))),
     teachers: () => card('Teachers', 'Parents who have booked see the room. Teachers with an email address are emailed when a visit is booked or cancelled.', editor(listEditor('teachers'))),
     classes: () => ['is', 'i2a'].map((subject) => card(`${SUBJECTS[subject]} classes`, 'A new teacher applies to new bookings only.', editor(listEditor('classes', subject)))),
     email: () => card('Send a test email', 'Check that the portal can email parents. It should arrive within a few minutes, so look in your junk folder too.', emailTest()),

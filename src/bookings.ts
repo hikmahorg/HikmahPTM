@@ -19,6 +19,9 @@ export interface Day {
   day: string;
   start_min: number;
   end_min: number;
+  /** Both are 0 when the day has no break. */
+  break_start: number;
+  break_end: number;
 }
 
 export async function getSettings(): Promise<Settings> {
@@ -84,12 +87,13 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
     const choice = choices.find((c) => c?.subject === need.subject)!;
     const dayId = integer(choice.dayId, 'a day');
     const start = integer(choice.start, 'a time');
-    const [day] = await q<Day>('SELECT id, day, start_min, end_min FROM days WHERE id = ?', [dayId]);
+    const [day] = await q<Day>('SELECT id, day, start_min, end_min, break_start, break_end FROM days WHERE id = ?', [dayId]);
     if (
       !day ||
       day.day < today() ||
       start < day.start_min ||
       start + need.slots * SLOT_MINUTES > day.end_min ||
+      (start < day.break_end && start + need.slots * SLOT_MINUTES > day.break_start) ||
       start % SLOT_MINUTES !== 0
     ) {
       throw new UserError(400, 'That time is not available. Please choose another.');
