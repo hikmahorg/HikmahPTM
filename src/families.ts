@@ -3,7 +3,7 @@ import { waitUntil } from 'cloudflare:workers';
 import type { Context } from 'hono';
 import { deleteCookie, getSignedCookie, setSignedCookie } from 'hono/cookie';
 import { isSecure, sameText } from './auth';
-import { type Day, type Settings, type Subject, today, visitsFor } from './bookings';
+import { type Absence, bookableVisits, type Day, type Settings, type Subject, today, visitsFor } from './bookings';
 import { batch, q, run, sql } from './db';
 import { sendCode } from './email';
 import { EMAIL, UserError } from './input';
@@ -143,6 +143,8 @@ interface ChildRow {
 
 interface BookedRow {
   child_id: number;
+  /** The teacher has been marked as away since this was booked. */
+  away: number;
   subject: Subject | 'both';
   day: string;
   start_min: number;
@@ -154,11 +156,12 @@ interface BookedRow {
 /** Everything the booking page shows one family. Slots taken by others carry no names. */
 export async function familyPage(parent: Parent) {
   const now = today();
-  const [[settings], days, children, booked, taken, mine] = await batch<
-    [Settings, Day, ChildRow, BookedRow, { day_id: number; teacher_id: number; start_min: number }, { day_id: number; start_min: number }]
+  const [[settings], allDays, absences, children, booked, taken, mine] = await batch<
+    [Settings, Day, Absence, ChildRow, BookedRow, { day_id: number; teacher_id: number; start_min: number }, { day_id: number; start_min: number }]
   >([
     sql('SELECT title, booking_open, single_minutes, combined_minutes FROM settings'),
-    sql('SELECT id, day, start_min, end_min, break_start, break_end FROM days WHERE day >= ? ORDER BY day', [now]),
+    sql('SELECT id, day, start_min, end_min, break_start, break_end FROM days ORDER BY day'),
+    sql('SELECT day_id, teacher_id FROM absences'),
     sql(
       `SELECT s.id, s.first_name, s.last_name,
               i.name AS is_class, i.teacher_id AS is_teacher, ti.name AS is_teacher_name,
@@ -170,7 +173,8 @@ export async function familyPage(parent: Parent) {
       [parent.email],
     ),
     sql(
-      `SELECT b.child_id, a.subject, d.day, a.start_min, a.minutes, t.name AS teacher_name, t.room
+      `SELECT b.child_id, a.subject, d.day, a.start_min, a.minutes, t.name AS teacher_name, t.room,
+              EXISTS (SELECT 1 FROM absences x WHERE x.day_id = a.day_id AND x.teacher_id = a.teacher_id) AS away
          FROM children s JOIN bookings b ON b.child_id = s.id JOIN appointments a ON a.booking_id = b.id
          JOIN days d ON d.id = a.day_id JOIN teachers t ON t.id = a.teacher_id
         WHERE s.family_id IN ${OWN_FAMILIES} ORDER BY d.day, a.start_min`,
@@ -189,20 +193,27 @@ export async function familyPage(parent: Parent) {
       now,
     ]),
   ]);
+  const days = allDays.filter((d) => d.day >= now);
+  const teachers = new Set(children.flatMap((s) => [s.is_teacher, s.i2a_teacher]));
   return {
     title: settings.title,
     open: settings.booking_open === 1,
     parentName: parent.name,
     days,
+    // Only the teachers these children have.
+    away: absences.filter((a) => teachers.has(a.teacher_id) && days.some((d) => d.id === a.day_id)),
     children: children.map((s) => {
       const names = new Map([[s.is_teacher, s.is_teacher_name], [s.i2a_teacher, s.i2a_teacher_name]]);
+      const appointments = booked.filter((a) => a.child_id === s.id);
+      const { visits, unavailable } = bookableVisits(visitsFor(s, settings), appointments.map((a) => a.subject), allDays, absences);
       return {
         id: s.id,
         name: `${s.first_name} ${s.last_name}`.trim(),
         firstName: s.first_name,
         classes: [s.is_class, s.i2a_class].filter(Boolean).join(', '),
-        visits: visitsFor(s, settings).map((v) => ({ ...v, teacherName: names.get(v.teacherId) })),
-        appointments: booked.filter((a) => a.child_id === s.id),
+        visits: visits.map((v) => ({ ...v, teacherName: names.get(v.teacherId) })),
+        unavailable: unavailable.map((v) => ({ subject: v.subject, teacherName: names.get(v.teacherId) })),
+        appointments,
       };
     }),
     taken,

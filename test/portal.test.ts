@@ -558,6 +558,52 @@ test('visits of 6 and 10 minutes follow each other without gaps or overlaps', as
   ]);
 });
 
+test('a teacher who is away cannot be booked on that day, and the other teacher still can', async () => {
+  const cookie = await signIn();
+  const away = (teacherId: number, dayId: number, gone: boolean) => call('POST', '/api/admin/absences', { teacherId, dayId, away: gone }, cookie);
+  const child = async (id: number) => (await call('GET', '/api/family', undefined, cookies[1])).data.children.find((s: { id: number }) => s.id === id);
+  const status = async (id: number) =>
+    (await call('GET', '/api/admin/overview', undefined, cookie)).data.families.flatMap((f: any) => f.children).find((s: { id: number }) => s.id === id).status;
+  const one = (subject: string, start: number, dayId = DAY) => ({ appointments: [{ subject, dayId, start }] });
+
+  expect((await call('POST', '/api/admin/absences', { teacherId: ILM, dayId: DAY, away: true })).status).toBe(401);
+  expect((await away(ILM, 999, true)).status).toBe(409);
+  for (const teacher of [ILM, ILM, SHARED]) expect((await away(teacher, DAY, true)).status).toBe(200);
+
+  // The child with one teacher for both has nothing to book, and nobody chases them.
+  expect(await child(101)).toMatchObject({ visits: [], unavailable: [{ subject: 'both', teacherName: 'Shared' }] });
+  expect(await status(101)).toBe('away');
+  expect((await book(1, true, [600])).status).toBe(409);
+
+  // The child with two teachers books the one who is there, and is then done.
+  expect(await child(201)).toMatchObject({ visits: [{ subject: 'is' }], unavailable: [{ subject: 'i2a', teacherName: 'Ilm' }] });
+  expect(await status(201)).toBe('waiting');
+  expect((await book(1, false, [600, 610])).status).toBe(409);
+  expect((await book(1, false, [], { ...one('is', 600), notes: 'First' })).status).toBe(201);
+  expect(await status(201)).toBe('booked');
+  expect((await book(1, false, [], one('is', 610))).status).toBe(409);
+
+  // A second day that the teacher can make offers the missing visit, on that day only, and adds it to the booking.
+  await run("INSERT INTO days (id, day, start_min, end_min) VALUES (3, '2099-01-11', 600, 660)");
+  expect(await child(201)).toMatchObject({ visits: [{ subject: 'i2a' }], unavailable: [] });
+  expect(await status(201)).toBe('waiting');
+  expect((await book(1, false, [], one('i2a', 610))).status).toBe(400);
+  expect((await book(1, false, [], { ...one('i2a', 610, 3), notes: 'Second' })).status).toBe(201);
+  expect(await status(201)).toBe('booked');
+  expect(await q('SELECT notes FROM bookings')).toEqual([{ notes: 'First\nSecond' }]);
+  expect((await child(201)).appointments).toHaveLength(2);
+});
+
+test('marking a teacher as away keeps booked visits and marks them for the office', async () => {
+  const cookie = await signIn();
+  await book(1, false, [600, 610]);
+  const visits = async () => (await call('GET', '/api/admin/overview', undefined, cookie)).data.appointments.map((a: { away: number }) => a.away);
+  await call('POST', '/api/admin/absences', { teacherId: ILM, dayId: DAY, away: true }, cookie);
+  expect(await visits()).toEqual([0, 1]);
+  await call('POST', '/api/admin/absences', { teacherId: ILM, dayId: DAY, away: false }, cookie);
+  expect(await visits()).toEqual([0, 0]);
+});
+
 test('the times shown fill the day around the break and other visits', () => {
   const day = { start_min: 660, end_min: 840, break_start: 720, break_end: 750 };
   const starts = (minutes: number, takenBy: (start: number) => unknown = () => false) =>

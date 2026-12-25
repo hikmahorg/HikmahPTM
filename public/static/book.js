@@ -17,6 +17,8 @@ async function refresh() {
   if (!portal.days.some((d) => d.id === dayId)) dayId = portal.days[0]?.id;
   const taken = new Set(portal.taken.map((s) => `${s.day_id}:${s.teacher_id}:${s.start_min}`));
   const mine = new Set(portal.mine.map((s) => `${s.day_id}:${s.start_min}`));
+  const away = new Set(portal.away.map((a) => `${a.day_id}:${a.teacher_id}`));
+  portal.isAway = (day, teacher) => away.has(`${day}:${teacher}`);
   portal.isTaken = (day, teacher, start) => taken.has(`${day}:${teacher}:${start}`);
   portal.isMine = (day, start) => mine.has(`${day}:${start}`);
   if (child) child = bookable(child.id);
@@ -27,7 +29,7 @@ async function refresh() {
     if (!visit) delete picks[subject];
     else if (state(visit, portal.days.find((d) => d.id === picks[subject].dayId), picks[subject].start) !== 'free') {
       delete picks[subject];
-      message = 'The time you chose has just been booked by someone else. Please choose another.';
+      message = 'The time you chose is no longer free. Please choose another.';
     }
   }
   step = reachable(step);
@@ -35,7 +37,7 @@ async function refresh() {
 
 /** The child, if they can be booked now. The office may have closed booking or changed teachers in the meantime. */
 const bookable = (id) =>
-  (portal.open && portal.days.length && portal.children.find((s) => s.id === id && s.visits.length && !s.appointments.length)) || null;
+  (portal.open && portal.days.length && portal.children.find((s) => s.id === id && s.visits.length)) || null;
 
 /** The step asked for, or the first visit before it that still needs a time. */
 function reachable(wanted) {
@@ -55,7 +57,7 @@ function go(nextChild, nextStep = 0) {
 /** Whether a visit could start at this time: free, booked or clash (you are with another teacher). */
 function state(visit, day, start) {
   const end = start + visit.minutes;
-  if (!day || !sessions(day).some(([from, to]) => start >= from && end <= to)) return 'booked';
+  if (!day || portal.isAway(day.id, visit.teacherId) || !sessions(day).some(([from, to]) => start >= from && end <= to)) return 'booked';
   const steps = Array.from({ length: visit.minutes / STEP }, (_, i) => start + i * STEP);
   if (steps.some((t) => portal.isTaken(day.id, visit.teacherId, t))) return 'booked';
   if (steps.some((t) => portal.isMine(day.id, t))) return 'clash';
@@ -78,16 +80,32 @@ const visitLine = (day, start, visit, teacher, ...extra) =>
       h('span', { class: 'small muted' }, SUBJECTS[visit.subject])),
     extra);
 
+/** Whether every teacher this child needs is away, so there is nothing to book. */
+const nothingToBook = (s) => !s.visits.length && !s.appointments.length && s.unavailable.length > 0;
+
+/** Says why there is no visit with a teacher who is away. */
+const awayNotes = (s) => s.unavailable.map((v) =>
+  h('p', { class: 'note' }, h('strong', {}, v.teacherName), ` (${SUBJECTS[v.subject]}) is not available on ${portal.days.length === 1 ? date(portal.days[0].day) : 'the consultation days'}, so there is no visit to book.`));
+
 function childCard(s) {
   const booked = s.appointments.length > 0;
+  const more = booked && bookable(s.id);
   const heading = h('div', { class: 'between' },
     h('div', {}, h('h2', {}, s.name), s.classes && h('p', { class: 'small muted' }, s.classes)),
-    h('span', { class: `pill ${booked ? 'done' : 'todo'}` }, booked ? 'Booked' : 'Not booked'));
+    h('span', { class: `pill ${booked && !more ? 'done' : 'todo'}` }, more ? 'One more to book' : booked ? 'Booked' : nothingToBook(s) ? 'Nothing to book' : 'Not booked'));
+  const choose = () => h('button', { type: 'button', class: 'btn', onclick: () => { picks = {}; notes = ''; go(s); } },
+    s.visits.length > 1 ? `Choose ${s.visits.length} times` : 'Choose a time', icon('next'));
   if (booked) {
     return h('section', { class: 'card', 'aria-label': s.name }, heading,
-      s.appointments.map((a) => visitLine(a.day, a.start_min, a, [a.teacher_name, a.room].filter(Boolean).join(', '))),
+      s.appointments.map((a) => [
+        visitLine(a.day, a.start_min, a, [a.teacher_name, a.room].filter(Boolean).join(', ')),
+        a.away > 0 && h('p', { class: 'err' }, `${a.teacher_name} is no longer available on this day. Please contact the school office.`),
+      ]),
+      awayNotes(s),
+      more && [h('p', { class: 'note' }, s.visits.map((v) => `You can also book ${v.teacherName} for ${SUBJECTS[v.subject]}.`).join(' ')), choose()],
       h('button', { type: 'button', class: 'link quiet noprint', 'aria-label': `Cancel or change ${s.firstName}’s booking`, onclick: () => cancel(s) }, 'Cancel or change'));
   }
+  if (nothingToBook(s)) return h('section', { class: 'card', 'aria-label': s.name }, heading, awayNotes(s));
   if (!bookable(s.id)) {
     return h('section', { class: 'card', 'aria-label': s.name }, heading,
       h('p', { class: 'note' }, s.visits.length
@@ -97,23 +115,24 @@ function childCard(s) {
   return h('section', { class: 'card', 'aria-label': s.name }, heading,
     h('ul', { class: 'teachers' }, s.visits.map((v) =>
       h('li', {}, h('strong', {}, v.teacherName), h('span', { class: 'small muted' }, `${SUBJECTS[v.subject]}, ${minutes(v)}`)))),
-    h('button', { type: 'button', class: 'btn', onclick: () => { picks = {}; notes = ''; go(s); } },
-      s.visits.length > 1 ? `Choose ${s.visits.length} times` : 'Choose a time', icon('next')));
+    awayNotes(s),
+    choose());
 }
 
 function familyStep() {
-  const total = portal.children.length;
-  const done = portal.children.filter((s) => s.appointments.length).length;
+  const toBook = portal.children.filter((s) => !nothingToBook(s));
+  const total = toBook.length;
+  const done = toBook.filter((s) => s.appointments.length && !bookable(s.id)).length;
   return [
     h('div', { class: 'hello' },
       h('h1', {}, portal.title),
-      h('p', { class: 'muted' }, `${portal.parentName ? `Assalamu alaikum ${portal.parentName}. ` : ''}${total && done === total ? 'Everything is booked. We look forward to seeing you.' : 'Please book for each child below.'}`)),
+      h('p', { class: 'muted' }, `${portal.parentName ? `Assalamu alaikum ${portal.parentName}. ` : ''}${!total ? '' : done === total ? 'Everything is booked. We look forward to seeing you.' : 'Please book for each child below.'}`)),
     notice && h('p', { class: 'ok withicon', role: 'status' }, icon('tick'), h('span', {}, notice)),
     message && h('p', { class: 'err', role: 'alert' }, message),
     total > 1 && h('div', { class: 'progress' },
       h('p', { class: 'small' }, h('strong', {}, `${done} of ${total}`), ' children booked'),
-      h('div', { class: 'seg', 'aria-hidden': 'true' }, portal.children.map((_, i) => h('div', { class: i < done ? 'on' : '' })))),
-    total ? portal.children.map(childCard) : h('p', { class: 'note' }, 'There are no children on your list. Please contact the school office.'),
+      h('div', { class: 'seg', 'aria-hidden': 'true' }, toBook.map((_, i) => h('div', { class: i < done ? 'on' : '' })))),
+    portal.children.length ? portal.children.map(childCard) : h('p', { class: 'note' }, 'There are no children on your list. Please contact the school office.'),
     h('div', { class: 'between small muted' },
       h('p', {}, 'Is something wrong? Please contact the school office.'),
       h('button', { type: 'button', class: 'link quiet', onclick: signOut }, 'Sign out')),
@@ -183,6 +202,9 @@ function stepHeader(title, ...intro) {
 
 function timesStep() {
   const visit = child.visits[step];
+  const isAway = (d) => portal.isAway(d.id, visit.teacherId);
+  // The server only offers a visit when its teacher is there on at least one day.
+  if (isAway(dayOf(dayId))) dayId = portal.days.find((d) => !isAway(d)).id;
   const day = dayOf(dayId);
   const hours = Map.groupBy(startsOn(visit, day), (start) => Math.floor(start / 60));
   const pick = picks[visit.subject];
@@ -196,8 +218,8 @@ function timesStep() {
       h('strong', {}, `${date(pickedDay(v).day, 'short')}, ${range(picks[v.subject].start, v.minutes)}`), '.')),
     h('div', { class: 'days', role: 'group', 'aria-label': 'Day' }, portal.days.map((d) => {
       const free = freeOn(visit, d);
-      return h('button', { type: 'button', class: 'day', 'aria-pressed': String(d.id === dayId), onclick: () => { dayId = d.id; render(); } },
-        h('b', {}, date(d.day, 'short')), h('span', {}, free ? `${free} ${free === 1 ? 'time' : 'times'} free` : 'Fully booked'));
+      return h('button', { type: 'button', class: 'day', 'aria-pressed': String(d.id === dayId), disabled: isAway(d), onclick: () => { dayId = d.id; render(); } },
+        h('b', {}, date(d.day, 'short')), h('span', {}, isAway(d) ? 'Not available' : free ? `${free} ${free === 1 ? 'time' : 'times'} free` : 'Fully booked'));
     })),
     freeOn(visit, day)
       ? h('div', { class: 'key', 'aria-hidden': 'true' }, h('span', {}, h('i', { class: 'free' }), 'Free'), h('span', {}, h('i', { class: 'gone' }), 'Booked'),
@@ -251,7 +273,7 @@ async function book() {
     picks = {};
     history.replaceState(null, '');
     await refresh().catch(() => location.reload());
-    const left = portal.children.filter((s) => !s.appointments.length && s.visits.length).map((s) => s.firstName);
+    const left = portal.children.filter((s) => s.visits.length).map((s) => s.firstName);
     notice = `${name}’s booking is confirmed. ${left.length ? `Next, please book for ${new Intl.ListFormat('en-GB').format(left)}.` : 'Come back at any time to see it.'}`;
   } catch (error) {
     if (error.status === 401) return location.reload();

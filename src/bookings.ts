@@ -42,6 +42,12 @@ export interface Visit {
   minutes: number;
 }
 
+/** A teacher who is not there on a day. */
+export interface Absence {
+  day_id: number;
+  teacher_id: number;
+}
+
 /**
  * The consultations a child needs. One teacher for both subjects means one visit covering both.
  * Empty when the child has no class, or a class that has no teacher yet, so the office can sort it out first.
@@ -60,10 +66,23 @@ export function visitsFor(
   return visits;
 }
 
+/**
+ * Splits a child's consultations into those still to book and those that cannot be, because the teacher is away
+ * on every day that is left. A subject that is already booked is in neither.
+ */
+export function bookableVisits(visits: Visit[], booked: Visit['subject'][], days: Pick<Day, 'id' | 'day'>[], absences: Absence[]) {
+  const left = visits.filter((v) => !booked.some((subject) => subject === v.subject || subject === 'both' || v.subject === 'both'));
+  const coming = days.filter((d) => d.day >= today());
+  // Once every day has passed, a teacher who was away still counts as away.
+  const open = coming.length ? coming : days;
+  const isAway = (v: Visit) => open.length > 0 && open.every((d) => absences.some((a) => a.day_id === d.id && a.teacher_id === v.teacherId));
+  return { visits: left.filter((v) => !isAway(v)), unavailable: left.filter(isAway) };
+}
+
 /** Every step of time that a visit takes up. */
 export const stepsIn = (start: number, minutes: number) => Array.from({ length: minutes / STEP }, (_, i) => start + i * STEP);
 
-/** Books every consultation one of this parent's own children needs. */
+/** Books every consultation one of this parent's own children still needs. */
 export async function createBooking(parent: Parent, body: Body): Promise<void> {
   const childId = integer(body.childId, 'a child');
   const notes = text(body.notes, 'your note', 500, false);
@@ -79,12 +98,23 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
   if (!child) throw new UserError(404, 'That child is not on your family’s list. Please contact the school office.');
 
   // The school's records decide which teachers are seen. The browser only sends the times.
-  const needed = visitsFor(child, settings);
-  if (!needed.length) throw new UserError(409, 'This child does not have a teacher set yet. Please contact the school office.');
+  const visits = visitsFor(child, settings);
+  if (!visits.length) throw new UserError(409, 'This child does not have a teacher set yet. Please contact the school office.');
+  const [booked, days, absences] = await batch<[{ subject: Visit['subject'] }, Day, Absence]>([
+    sql('SELECT a.subject FROM appointments a JOIN bookings b ON b.id = a.booking_id WHERE b.child_id = ?', [childId]),
+    sql('SELECT id, day, start_min, end_min, break_start, break_end FROM days'),
+    sql('SELECT day_id, teacher_id FROM absences'),
+  ]);
+  const { visits: needed, unavailable } = bookableVisits(visits, booked.map((a) => a.subject), days, absences);
+  if (!needed.length) {
+    throw new UserError(409, unavailable.length && !booked.length
+      ? 'This child’s teacher is not available on the consultation days. Please contact the school office.'
+      : 'This child already has a booking. To change it, cancel it first.');
+  }
 
   const choices = Array.isArray(body.appointments) ? (body.appointments as (Body | null)[]) : [];
   if (choices.length !== needed.length || !needed.every((n) => choices.some((c) => c?.subject === n.subject))) {
-    throw new UserError(409, 'Please choose your times again, as your child’s teachers have changed.');
+    throw new UserError(409, 'Please choose your times again, as your child’s teachers or their days have changed.');
   }
 
   const occupied = new Set<string>();
@@ -93,10 +123,11 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
     const choice = choices.find((c) => c?.subject === need.subject)!;
     const dayId = integer(choice.dayId, 'a day');
     const start = integer(choice.start, 'a time');
-    const [day] = await q<Day>('SELECT id, day, start_min, end_min, break_start, break_end FROM days WHERE id = ?', [dayId]);
+    const day = days.find((d) => d.id === dayId);
     if (
       !day ||
       day.day < today() ||
+      absences.some((a) => a.day_id === dayId && a.teacher_id === need.teacherId) ||
       start < day.start_min ||
       start + need.minutes > day.end_min ||
       (start < day.break_end && start + need.minutes > day.break_start) ||
@@ -117,7 +148,10 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
   // A child has one booking at most, so its rows can find each other without waiting for their new ids.
   const bookingId = '(SELECT id FROM bookings WHERE child_id = ?)';
   const statements = [
-    sql('INSERT INTO bookings (child_id, parent_name, phone, notes) VALUES (?, ?, ?, ?)', [childId, parent.name, parent.phone, notes]),
+    // A second visit can be added later, when a teacher who was away gets a day. It joins the booking already there.
+    booked.length
+      ? sql("UPDATE bookings SET notes = trim(notes || char(10) || ?, char(10)) WHERE child_id = ?", [notes, childId])
+      : sql('INSERT INTO bookings (child_id, parent_name, phone, notes) VALUES (?, ?, ?, ?)', [childId, parent.name, parent.phone, notes]),
   ];
   for (const a of appointments) {
     statements.push(
@@ -143,7 +177,7 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
   try {
     await batch(statements);
   } catch (error) {
-    if (isDuplicate(error, 'bookings.child_id')) {
+    if (isDuplicate(error, 'bookings.child_id') || isDuplicate(error, 'appointments.booking_id')) {
       throw new UserError(409, 'This child already has a booking. To change it, cancel it first.');
     }
     if (isDuplicate(error, 'taken_slots.family_id')) {
@@ -154,7 +188,8 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
     }
     throw error;
   }
-  waitUntil(visitsOf('b.child_id = ?', [childId]).all<VisitDetails>().then(({ results }) => tellTeachers('booked', results)).catch(console.error));
+  const added = visitsOf('b.child_id = ? AND a.subject IN (SELECT value FROM json_each(?))', [childId, JSON.stringify(needed.map((v) => v.subject))]);
+  waitUntil(added.all<VisitDetails>().then(({ results }) => tellTeachers('booked', results)).catch(console.error));
 }
 
 /** What a teacher needs to know about each visit in the chosen bookings. */

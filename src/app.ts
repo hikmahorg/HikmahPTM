@@ -69,6 +69,7 @@ const saves = {
   classes: admin.saveClass,
   days: admin.saveDay,
   blocks: admin.setBlocked,
+  absences: admin.setAway,
   families: saveFamily,
 };
 for (const [name, save] of Object.entries(saves)) {
