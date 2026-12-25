@@ -38,7 +38,7 @@ cp .dev.vars.example .dev.vars    # sets the admin password for your computer on
 npm run dev                       # http://localhost:3000
 ```
 
-This uses a database on your computer, never the live one. To try it out, open `/admin`, import `sample-list.csv` (made-up families) in Families, and add a day in Setup.
+This uses a database on your computer, never the live one. To try it out, open `/admin`, import `sample-list.csv` (made-up families) in Families, and add a day in Setup. No real email is sent: run `npm run mail` in a second terminal, and it shows each email.
 
 `npm test` runs the tests in Cloudflare's own runtime with a throwaway database. `npm run check` checks the types.
 
@@ -48,10 +48,20 @@ Children's details are stored in the D1 database `parent-consultation`, which is
 
 1. Merge the code into `main`.
 2. In the Cloudflare dashboard, open **Workers & Pages, Create application, GitHub** and choose this repository. Name the Worker `parent-consultations`, leave the build command empty, set the deploy command to `npx wrangler deploy`, and deploy. Every later change to `main` is then published by itself.
-3. Open the Worker, then **Settings, Variables and Secrets**. Add a secret named `ADMIN_PASSWORD` with a long password.
-4. Publishing also sets up `consultations.hikmahmk.org.uk`, which needs the domain in the same Cloudflare account. In the domain's **SSL/TLS, Edge Certificates**, turn on **Always Use HTTPS**.
-5. Open `/admin` on that address. Import the student list in Families, then add rooms and days in Setup.
-6. Check a few families, then send the links from Families.
+3. Open the Worker, then **Settings, Variables and Secrets**. Add these. The two passwords must have the type **Secret**:
+
+   | Name | Value |
+   | --- | --- |
+   | `ADMIN_PASSWORD` | A long password for the admin panel |
+   | `SMTP_HOST` | The outgoing mail server's name, from step 4 |
+   | `SMTP_USER` | The full address of the mailbox that sends the emails |
+   | `SMTP_PASSWORD` | That mailbox's password |
+
+4. The portal can send email through the domain's own mail server. In the web hosting's cPanel, open **Email Accounts**, create a mailbox only for this, and press **Connect Devices** to see the outgoing server. The portal always uses port 465 with SSL/TLS. If the server is `mail.` followed by the domain, its DNS record in Cloudflare must be **DNS only** (grey cloud), as mail cannot pass through Cloudflare's proxy. Never turn on Cloudflare **Email Routing** for this domain, as that would take over its incoming email.
+5. Publishing also sets up `consultations.hikmahmk.org.uk`, which needs the domain in the same Cloudflare account. In the domain's **SSL/TLS, Edge Certificates**, turn on **Always Use HTTPS**.
+6. Open `/admin` on that address. Import the student list in Families, then add rooms and days in Setup.
+7. In Setup, use **Send a test email** and check that it arrives. It shows what the mail server said if it fails.
+8. Check a few families, then send the links from Families.
 
 Database changes go in a new numbered file in `migrations/`; never edit one that has already run. Apply them before merging the code that needs them, with `npx wrangler login` and `npx wrangler d1 migrations apply DB --remote`. `npm run deploy` does that and publishes from your own computer.
 

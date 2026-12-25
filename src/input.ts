@@ -10,6 +10,8 @@ export class UserError extends Error {
   }
 }
 
+export const EMAIL = /^[^@\s,;]+@[^@\s,;]+\.[a-z]{2,}$/i;
+
 export type Body = Record<string, unknown>;
 
 export function text(value: unknown, label: string, max: number, required = true): string {

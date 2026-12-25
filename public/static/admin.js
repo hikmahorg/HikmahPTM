@@ -410,6 +410,7 @@ function setupView() {
   const combined = select({}, [['2', '20 minutes (two slots together)'], ['1', '10 minutes (one slot)']], String(settings.combined_slots));
   const card = (heading, hint, ...content) => h('section', { class: 'card' }, h('div', {}, h('h2', {}, heading), h('p', { class: 'small muted' }, hint)), content);
   const classes = (subject) => [...data.classes.filter((c) => c.subject === subject).map((c) => classEditor(subject, c)), classEditor(subject)];
+  const testTo = h('input', { type: 'email', required: true, maxlength: 120, placeholder: 'you@example.com' });
   return [
     h('h1', {}, 'Setup'),
     h('div', { class: 'setup' },
@@ -425,6 +426,17 @@ function setupView() {
           h('label', { class: 'field' }, 'Booking', open),
           h('label', { class: 'field' }, 'Visit length when one teacher takes both subjects', combined, h('small', {}, 'Bookings already made keep their length.')),
           h('button', { class: 'btn sm' }, 'Save settings'))),
+      card('Email', 'Send yourself a test to check that the portal can email parents. It should arrive within a few minutes, so check your junk folder too.',
+        h('form', {
+          class: 'stack',
+          onsubmit: async (event) => {
+            event.preventDefault();
+            const button = event.submitter;
+            button.disabled = true; // the mail server can take several seconds
+            await change('POST', 'test-email', { email: testTo.value }, `The mail server accepted the test email to ${testTo.value}. Now check that it arrives.`);
+            button.disabled = false;
+          },
+        }, h('label', { class: 'field' }, 'Your email address', testTo), h('button', { class: 'btn sm' }, 'Send a test email'))),
       card('Consultation days', 'Date, start and finish. Times are split into 10-minute slots. Removing a day that has passed clears its bookings.', data.days.map((d) => dayEditor(d)), dayEditor()),
       card('Teachers', 'The room is shown to parents who have booked.', data.teachers.map((t) => teacherEditor(t)), teacherEditor()),
       card('Islamic Studies classes', 'A new teacher applies to new bookings only.', classes('is')),

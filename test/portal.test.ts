@@ -1,9 +1,10 @@
 import { applyD1Migrations } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
-import { beforeAll, beforeEach, expect, test } from 'vitest';
+import { beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import app from '../src/app';
 import { q, run } from '../src/db';
 import { parseCsv } from '../src/roster';
+import type { Message } from '../src/smtp';
 
 const SHARED = 1;
 const ISLAMIC = 2;
@@ -28,6 +29,20 @@ const signInAs = async (family: number, digits = digitsOf(family)) =>
   call('POST', '/api/family/signin', { token: tokenOf(family), digits });
 const cookies: string[] = [];
 
+/** Every email the portal tried to send, and whether sending works. */
+const emails: { to: string; text: string }[] = [];
+let sending = true;
+vi.mock('../src/smtp', async (original) => {
+  const smtp = await original<typeof import('../src/smtp')>();
+  return {
+    ...smtp,
+    sendMail: async ({ to, text }: Message) => {
+      emails.push({ to, text });
+      if (!sending) throw new smtp.MailError('Too many emails this hour');
+    },
+  };
+});
+
 function request(family: number, shared: boolean, times: number[], extra: object = {}) {
   return {
     childId: (shared ? 100 : 200) + family,
@@ -48,6 +63,7 @@ const taken = () => q('SELECT day_id, teacher_id, start_min FROM taken_slots ORD
 beforeAll(() => applyD1Migrations(env.DB, env.TEST_MIGRATIONS));
 
 beforeEach(async () => {
+  emails.length = 0;
   for (const table of ['login_failures', 'bookings', 'taken_slots', 'children', 'families', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
   await run("UPDATE settings SET title = 'Parent Consultations', booking_open = 1, combined_slots = 2");
   await run("INSERT INTO teachers (id, name, room) VALUES (1, 'Shared', 'R1'), (2, 'Islamic', 'R2'), (3, 'Ilm', 'R3')");
@@ -350,6 +366,20 @@ test('sign-in cookies are only sent over https on the real site', async () => {
     body: JSON.stringify({ token: tokenOf(1), digits: digitsOf(1) }),
   });
   expect(response.headers.get('Set-Cookie')).toMatch(/; Secure/);
+});
+
+test('the office can send a test email, and is told why if it fails', async () => {
+  const testEmail = async (email: string, cookie = '') => call('POST', '/api/admin/test-email', { email }, cookie);
+  expect((await testEmail('office@example.com')).status).toBe(401);
+  const cookie = await signIn();
+  expect((await testEmail('office', cookie)).status).toBe(400);
+  expect(emails).toEqual([]);
+  expect((await testEmail('office@example.com', cookie)).status).toBe(200);
+  expect(emails).toEqual([{ to: 'office@example.com', text: expect.stringContaining('This is a test') }]);
+  sending = false;
+  const failed = await testEmail('office@example.com', cookie);
+  sending = true;
+  expect(failed).toMatchObject({ status: 502, data: { error: 'Too many emails this hour' } });
 });
 
 test('repeated wrong passwords are locked out, even when sent all at once', async () => {

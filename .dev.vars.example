@@ -1,1 +1,4 @@
 ADMIN_PASSWORD=choose-a-long-password
+SMTP_HOST=localhost
+SMTP_USER=consultations@example.com
+SMTP_PASSWORD=anything

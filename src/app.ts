@@ -2,6 +2,7 @@ import { type Context, Hono } from 'hono';
 import * as admin from './admin';
 import { login, logout, requireAdmin } from './auth';
 import { cancelBooking, createBooking } from './bookings';
+import { sendTestEmail } from './email';
 import { familyPage, isSignedIn, requireParent, signIn } from './families';
 import { type Body, UserError } from './input';
 import { importList, newLink, saveFamily } from './roster';
@@ -70,6 +71,10 @@ for (const [name, save] of Object.entries(saves)) {
     return c.json({ ok: true });
   });
 }
+app.post('/api/admin/test-email', async (c) => {
+  await sendTestEmail(await readBody(c));
+  return c.json({ ok: true });
+});
 app.post('/api/admin/import', async (c) => c.json(await importList(await readBody(c))));
 app.delete('/api/admin/bookings/:id{[0-9]+}', async (c) => {
   await cancelBooking({ bookingId: Number(c.req.param('id')) });

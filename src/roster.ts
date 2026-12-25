@@ -2,10 +2,9 @@
 import { guarded } from './admin';
 import type { Subject } from './bookings';
 import { batch, q, run, sql } from './db';
-import { type Body, integer, text, UserError } from './input';
+import { type Body, EMAIL, integer, text, UserError } from './input';
 import { ukPhone } from './phone';
 
-const EMAIL = /^[^@\s,;]+@[^@\s,;]+\.[a-z]{2,}$/i;
 const tidy = (value: string) => value.replace(/\s+/g, ' ').trim();
 const letters = (value: string) => value.toLowerCase().replace(/[^\p{L}]/gu, '');
 
