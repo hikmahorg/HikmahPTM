@@ -505,6 +505,30 @@ test('shortening a day clears the breaks that no longer fit in it', async () => 
   expect((await save(99)).status).toBe(404);
 });
 
+test('nobody can be booked during the break', async () => {
+  const cookie = await signIn();
+  const save = (breakStart: number, breakEnd: number, id: number | null = DAY) =>
+    call('POST', '/api/admin/days', { id: id ?? undefined, day: id ? '2099-01-04' : '2099-02-01', start: 600, end: 660, breakStart, breakEnd }, cookie);
+  for (const [from, to] of [[620, 0], [0, 630], [630, 620], [600, 620], [640, 660], [625, 640]]) expect((await save(from, to)).status).toBe(400);
+  const block = (start: number) => call('POST', '/api/admin/blocks', { dayId: DAY, teacherId: SHARED, start, blocked: true }, cookie);
+  for (const start of [610, 620]) expect((await block(start)).status).toBe(200);
+  expect((await save(620, 640)).status).toBe(200);
+  // Only the block outside the break is still needed.
+  expect(await taken()).toEqual([{ day_id: DAY, teacher_id: SHARED, start_min: 610 }]);
+  expect((await block(630)).status).toBe(400);
+  expect((await call('GET', '/api/family', undefined, cookies[1])).data.days[0]).toMatchObject({ break_start: 620, break_end: 640 });
+
+  await run('DELETE FROM taken_slots');
+  for (const start of [610, 620, 630]) expect((await book(1, true, [start])).status).toBe(400); // a visit of two slots
+  expect((await book(1, true, [600])).status).toBe(201);
+  expect((await book(2, true, [640])).status).toBe(201);
+  // A break cannot be moved over a booking, and can be taken away again.
+  expect((await save(610, 640)).status).toBe(409);
+  expect((await save(620, 650)).status).toBe(409);
+  expect((await save(0, 0)).status).toBe(200);
+  expect((await save(620, 640, null)).status).toBe(200);
+});
+
 test('sign-in cookies are only sent over https on the real site', async () => {
   const response = await app.request('https://bookings.example.com/api/family/signin', {
     method: 'POST',

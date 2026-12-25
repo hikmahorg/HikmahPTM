@@ -158,7 +158,7 @@ export async function familyPage(parent: Parent) {
     [Settings, Day, ChildRow, BookedRow, { day_id: number; teacher_id: number; start_min: number }, { day_id: number; start_min: number }]
   >([
     sql('SELECT title, booking_open, combined_slots FROM settings'),
-    sql('SELECT id, day, start_min, end_min FROM days WHERE day >= ? ORDER BY day', [now]),
+    sql('SELECT id, day, start_min, end_min, break_start, break_end FROM days WHERE day >= ? ORDER BY day', [now]),
     sql(
       `SELECT s.id, s.first_name, s.last_name,
               i.name AS is_class, i.teacher_id AS is_teacher, ti.name AS is_teacher_name,

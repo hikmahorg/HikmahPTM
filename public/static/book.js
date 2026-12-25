@@ -1,4 +1,4 @@
-import { api, ask, date, dateTile, h, icon, range, SUBJECTS, time } from './common.js';
+import { api, ask, date, dateTile, h, icon, inBreak, range, startsOn, SUBJECTS, time } from './common.js';
 
 const app = document.getElementById('app');
 let portal;
@@ -52,12 +52,12 @@ function go(nextChild, nextStep = 0) {
   render(true);
 }
 
-/** Whether a visit could start at this time: free, booked, short (runs into a booking) or clash (you are with another teacher). */
+/** Whether a visit could start at this time: free, booked, short (runs into a booking or the break) or clash (you are with another teacher). */
 function state(visit, day, start) {
-  if (!day || start < day.start_min || start >= day.end_min) return 'booked';
+  if (!day || start < day.start_min || start >= day.end_min || inBreak(day, start)) return 'booked';
   const times = Array.from({ length: visit.slots }, (_, i) => start + i * 10);
   if (portal.isTaken(day.id, visit.teacherId, start)) return 'booked';
-  if (times.some((t) => t >= day.end_min || portal.isTaken(day.id, visit.teacherId, t))) return 'short';
+  if (times.some((t) => t >= day.end_min || inBreak(day, t) || portal.isTaken(day.id, visit.teacherId, t))) return 'short';
   if (times.some((t) => portal.isMine(day.id, t))) return 'clash';
   const other = Object.entries(picks).find(([subject]) => subject !== visit.subject)?.[1];
   return other && other.dayId === day.id && times.includes(other.start) ? 'clash' : 'free';
@@ -165,7 +165,6 @@ function slotButton(visit, day, start) {
   }, h('b', {}, time(start)), (chosen || label) && h('span', {}, chosen ? 'Your choice' : label));
 }
 
-const startsOn = (day) => Array.from({ length: Math.ceil((day.end_min - day.start_min) / 10) }, (_, i) => day.start_min + i * 10);
 const freeOn = (visit, day) => startsOn(day).filter((start) => state(visit, day, start) === 'free').length;
 const hourName = (hour) => `${hour % 12 || 12} ${hour < 12 ? 'am' : 'pm'}`;
 
@@ -201,6 +200,7 @@ function timesStep() {
       ? h('div', { class: 'key', 'aria-hidden': 'true' }, h('span', {}, h('i', { class: 'free' }), 'Free'), h('span', {}, h('i', { class: 'gone' }), 'Booked'),
           h('span', {}, h('i', { class: 'yours' }), 'Your choice'))
       : h('p', { class: 'note' }, `There are no times left with ${visit.teacherName} on this day. ${portal.days.length > 1 ? 'Please try another day or contact' : 'Please contact'} the school office.`),
+    day.break_end > 0 && h('p', { class: 'small muted' }, `There is a Salah break from ${time(day.break_start)} to ${time(day.break_end)}.`),
     h('div', { class: 'card hours' }, [...hours].map(([hour, starts]) =>
       h('section', { 'aria-label': hourName(hour) }, h('h3', {}, hourName(hour)),
         h('div', { class: 'slots' }, starts.map((start) => slotButton(visit, day, start)))))),

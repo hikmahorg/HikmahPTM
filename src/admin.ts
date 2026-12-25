@@ -9,7 +9,7 @@ export async function overview() {
     sql('SELECT title, booking_open, combined_slots FROM settings'),
     sql('SELECT id, name, room, email FROM teachers ORDER BY name'),
     sql('SELECT id, name, subject, teacher_id FROM classes ORDER BY subject, name'),
-    sql('SELECT id, day, start_min, end_min FROM days ORDER BY day'),
+    sql('SELECT id, day, start_min, end_min, break_start, break_end FROM days ORDER BY day'),
     sql(
       `SELECT a.id, a.booking_id, a.day_id, a.teacher_id, a.subject, a.start_min, a.slots, d.day,
               t.name AS teacher_name, t.room, i.name AS is_class, m.name AS i2a_class, s.family_id,
@@ -114,30 +114,38 @@ export async function saveDay(body: Body): Promise<void> {
   if (start < 0 || end > 24 * 60 || start >= end || start % SLOT_MINUTES || end % SLOT_MINUTES) {
     throw new UserError(400, 'Start and finish must be on a 10-minute mark, with the finish after the start.');
   }
+  const breakStart = integer(body.breakStart ?? 0, 'when the break starts');
+  const breakEnd = integer(body.breakEnd ?? 0, 'when the break ends');
+  if ((breakStart || breakEnd) && (breakStart <= start || breakEnd >= end || breakStart >= breakEnd || breakStart % SLOT_MINUTES || breakEnd % SLOT_MINUTES)) {
+    throw new UserError(400, 'The break needs a start and an end, on 10-minute marks and between the start and finish of the day.');
+  }
   const messages = { duplicate: 'That date has already been added.' };
   if (body.id === undefined) {
-    await guarded(run('INSERT INTO days (day, start_min, end_min) VALUES (?, ?, ?)', [date, start, end]), messages);
+    await guarded(run('INSERT INTO days (day, start_min, end_min, break_start, break_end) VALUES (?, ?, ?, ?, ?)', [date, start, end, breakStart, breakEnd]), messages);
     return;
   }
   const id = integer(body.id, 'a day');
   const stranded = `SELECT COUNT(*) AS affected FROM appointments a JOIN days d ON d.id = a.day_id
-    WHERE d.id = ? AND (d.day <> ? OR a.start_min < ? OR a.start_min + a.slots * ${SLOT_MINUTES} > ?)`;
+    WHERE d.id = ? AND (d.day <> ? OR a.start_min < ? OR a.start_min + a.slots * ${SLOT_MINUTES} > ?
+      OR (a.start_min < ? AND a.start_min + a.slots * ${SLOT_MINUTES} > ?))`;
+  const outside = [id, date, start, end, breakEnd, breakStart];
   // The check is part of the change itself, so a booking made at the same moment is never left outside the day.
   const [saved] = await guarded(
     batch<[{ id: number }, never]>([
-      sql(`UPDATE days SET day = ?, start_min = ?, end_min = ? WHERE id = ? AND (${stranded}) = 0 RETURNING id`, [
-        date, start, end, id, id, date, start, end,
+      sql(`UPDATE days SET day = ?, start_min = ?, end_min = ?, break_start = ?, break_end = ? WHERE id = ? AND (${stranded}) = 0 RETURNING id`, [
+        date, start, end, breakStart, breakEnd, id, ...outside,
       ]),
       sql(
         `DELETE FROM taken_slots WHERE day_id = ?1 AND appointment_id IS NULL
-            AND NOT EXISTS (SELECT 1 FROM days d WHERE d.id = ?1 AND taken_slots.start_min >= d.start_min AND taken_slots.start_min < d.end_min)`,
+            AND NOT EXISTS (SELECT 1 FROM days d WHERE d.id = ?1 AND taken_slots.start_min >= d.start_min AND taken_slots.start_min < d.end_min
+              AND NOT (taken_slots.start_min >= d.break_start AND taken_slots.start_min < d.break_end))`,
         [id],
       ),
     ]),
     messages,
   );
   if (saved.length) return;
-  const [{ affected }] = await q<{ affected: number }>(stranded, [id, date, start, end]);
+  const [{ affected }] = await q<{ affected: number }>(stranded, outside);
   if (!affected) throw new UserError(404, 'That day no longer exists.');
   throw new UserError(409, `This change affects ${affected} booked consultation${affected === 1 ? '' : 's'}. Cancel those first.`);
 }
@@ -173,8 +181,8 @@ export async function setBlocked(body: Body): Promise<void> {
     ]);
     return;
   }
-  const [day] = await q<Day>('SELECT start_min, end_min FROM days WHERE id = ?', [dayId]);
-  if (!day || start < day.start_min || start >= day.end_min || start % SLOT_MINUTES) {
+  const [day] = await q<Day>('SELECT start_min, end_min, break_start, break_end FROM days WHERE id = ?', [dayId]);
+  if (!day || start < day.start_min || start >= day.end_min || (start >= day.break_start && start < day.break_end) || start % SLOT_MINUTES) {
     throw new UserError(400, 'That time is not part of this day.');
   }
   await guarded(run('INSERT INTO taken_slots (day_id, teacher_id, start_min) VALUES (?, ?, ?)', [dayId, teacherId, start]), {
