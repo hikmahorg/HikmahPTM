@@ -1,5 +1,5 @@
 import { batch, isDuplicate, q, run, sql } from './db';
-import { OWN_FAMILIES, type Parent } from './families';
+import type { Parent } from './families';
 import { type Body, integer, text, UserError } from './input';
 
 export const SLOT_MINUTES = 10;
@@ -59,11 +59,11 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
   const settings = await getSettings();
   if (!settings.booking_open) throw new UserError(403, 'Booking is closed. Please contact the school office.');
 
-  const [child] = await q<Parameters<typeof visitsFor>[0] & { family_id: number }>(
-    `SELECT s.family_id, s.is_class_id AS is_class, i.teacher_id AS is_teacher, s.i2a_class_id AS i2a_class, m.teacher_id AS i2a_teacher
+  const [child] = await q<Parameters<typeof visitsFor>[0]>(
+    `SELECT s.is_class_id AS is_class, i.teacher_id AS is_teacher, s.i2a_class_id AS i2a_class, m.teacher_id AS i2a_teacher
        FROM children s LEFT JOIN classes i ON i.id = s.is_class_id LEFT JOIN classes m ON m.id = s.i2a_class_id
-      WHERE s.id = ?2 AND s.family_id IN ${OWN_FAMILIES} AND s.active = 1`,
-    [parent.email, childId],
+      WHERE s.id = ? AND s.family_id = ? AND s.active = 1`,
+    [childId, parent.familyId],
   );
   if (!child) throw new UserError(404, 'That child is not on your family’s list. Please contact the school office.');
 
@@ -123,7 +123,7 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
         sql(
           `INSERT INTO taken_slots (day_id, teacher_id, start_min, family_id, appointment_id)
            VALUES (?, ?, ?, ?, (SELECT id FROM appointments WHERE booking_id = ${bookingId} AND subject = ?))`,
-          [a.dayId, a.teacherId, time, child.family_id, childId, a.subject],
+          [a.dayId, a.teacherId, time, parent.familyId, childId, a.subject],
         ),
       );
     }
@@ -148,9 +148,9 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
 export async function cancelBooking(by: { bookingId: number } | { childId: number; parent: Parent }): Promise<void> {
   const cancelled =
     'parent' in by
-      ? await run(`DELETE FROM bookings WHERE child_id = (SELECT id FROM children WHERE id = ?2 AND family_id IN ${OWN_FAMILIES})`, [
-          by.parent.email,
+      ? await run('DELETE FROM bookings WHERE child_id = (SELECT id FROM children WHERE id = ? AND family_id = ?)', [
           by.childId,
+          by.parent.familyId,
         ])
       : await run('DELETE FROM bookings WHERE id = ?', [by.bookingId]);
   if (!cancelled) throw new UserError(404, 'This booking could not be found. It may already be cancelled.');

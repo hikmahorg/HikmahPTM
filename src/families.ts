@@ -1,126 +1,85 @@
 // How a parent signs in, and what they are then allowed to see: their own children and nothing else.
-import { waitUntil } from 'cloudflare:workers';
 import type { Context } from 'hono';
-import { deleteCookie, getSignedCookie, setSignedCookie } from 'hono/cookie';
-import { isSecure, sameText } from './auth';
+import { getSignedCookie, setSignedCookie } from 'hono/cookie';
+import { isSecure } from './auth';
 import { type Day, type Settings, type Subject, today, visitsFor } from './bookings';
 import { batch, q, run, sql } from './db';
-import { sendCode } from './email';
-import { EMAIL, UserError } from './input';
+import { UserError } from './input';
 
 const COOKIE = 'consultations_family';
 const SESSION_SECONDS = 30 * 24 * 60 * 60;
-const MINUTE = 60 * 1000;
-const CODE_LIFE = 10 * MINUTE;
-const TRIES_PER_CODE = 5;
-/** Codes one address can ask for, so nobody can be flooded with emails. */
-const CODES_PER_EMAIL = { quarterHour: 3, day: 8 };
-/** Generous, because many parents can share one internet address on school wifi or a phone network. */
-const CODES_PER_IP_HOUR = 100;
+const ATTEMPTS = 5;
+const LOCK_MS = 15 * 60 * 1000;
+const MAX_LOCK_MS = 24 * 60 * 60 * 1000;
+/** Doubling the first lock this many times passes the longest one, so there is no need to go further. */
+const MAX_DOUBLINGS = 7;
 
-/** A parent is known by the email address they signed in with. */
 export interface Parent {
-  email: string;
+  familyId: number;
   name: string;
   phone: string;
 }
 
-/** The families an email address belongs to. Nearly always one, but a relative can be listed for two. Takes the address as ?1. */
-export const OWN_FAMILIES = '(SELECT family_id FROM contacts WHERE lower(email) = ?1)';
+interface ContactRow {
+  position: number;
+  mobile: string;
+  mobile2: string;
+}
 
 const secret = async () => (await q<{ session_secret: string }>('SELECT session_secret FROM settings'))[0].session_secret;
 
-/** The signed-in parent. Taking an address off the school's list ends its sessions. */
+/** The signed-in parent, or null. Replacing a family's link changes its token, which ends their sessions. */
+async function currentParent(c: Context): Promise<(Parent & { token: string }) | null> {
+  const [token, position] = ((await getSignedCookie(c, await secret(), COOKIE)) || '').split(':');
+  if (!token) return null;
+  const [row] = await q<{ familyId: number; name: string; mobile: string; mobile2: string }>(
+    `SELECT f.id AS familyId, k.name, k.mobile, k.mobile2
+       FROM families f JOIN contacts k ON k.family_id = f.id WHERE f.token = ? AND k.position = ?`,
+    [token, Number(position)],
+  );
+  return row ? { token, familyId: row.familyId, name: row.name, phone: row.mobile || row.mobile2 } : null;
+}
+
 export async function requireParent(c: Context): Promise<Parent> {
-  const email = await getSignedCookie(c, await secret(), COOKIE);
-  const [contact] = email
-    ? await q<{ name: string; mobile: string; mobile2: string }>(
-        'SELECT name, mobile, mobile2 FROM contacts WHERE lower(email) = ? ORDER BY family_id, position LIMIT 1',
-        [email],
-      )
-    : [];
-  if (!email || !contact) throw new UserError(401, 'Please sign in.');
-  return { email, name: contact.name, phone: contact.mobile || contact.mobile2 };
+  const parent = await currentParent(c);
+  if (!parent) throw new UserError(401, 'Please open the link the school sent you.');
+  return parent;
 }
 
-export function signOut(c: Context): void {
-  deleteCookie(c, COOKIE, { path: '/' });
+/** Whether this device is already signed in for this link. Says nothing about whose link it is. */
+export async function isSignedIn(c: Context, token: unknown): Promise<boolean> {
+  return (await currentParent(c))?.token === token;
 }
 
-function readEmail(value: unknown): string {
-  const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  if (!EMAIL.test(email) || email.length > 120) throw new UserError(400, 'Please enter your email address, such as name@example.com.');
-  return email;
-}
+/** Signs a parent in with their family's link and the last 4 digits of a mobile the school has for them. */
+export async function signIn(c: Context, token: unknown, digits: unknown): Promise<void> {
+  if (typeof token !== 'string' || !token) throw new UserError(400, 'Please open the link the school sent you.');
+  if (typeof digits !== 'string' || !/^\d{4}$/.test(digits)) throw new UserError(400, 'Please enter the last 4 digits of your mobile number.');
 
-async function signCode(email: string, code: string): Promise<string> {
-  const encode = (value: string) => new TextEncoder().encode(value);
-  const key = await crypto.subtle.importKey('raw', encode(await secret()), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const signature = await crypto.subtle.sign('HMAC', key, encode(`code:${email}:${code}`));
-  return btoa(String.fromCharCode(...new Uint8Array(signature)));
-}
-
-/** Six random digits, each number equally likely. */
-function newCode(): string {
-  const limit = 4_294_000_000; // the largest multiple of a million that fits, so no code comes up more often
-  let [value] = crypto.getRandomValues(new Uint32Array(1));
-  while (value >= limit) [value] = crypto.getRandomValues(new Uint32Array(1));
-  return String(value % 1_000_000).padStart(6, '0');
-}
-
-/**
- * Emails a sign-in code to an address the school has. The answer is the same for any other address,
- * and the email is sent after answering, so nobody can use this to find out whose address is listed.
- */
-export async function requestCode(c: Context, value: unknown): Promise<void> {
-  const email = readEmail(value);
-  const ip = c.req.header('CF-Connecting-IP') ?? 'direct';
+  // Counted as wrong before it is checked, so many guesses sent at once are still counted one by one.
+  // Every fifth wrong try locks the link, for twice as long each time.
   const now = Date.now();
-  const [, [request]] = await batch<[never, { id: number }]>([
-    sql('DELETE FROM code_requests WHERE at <= ?', [now - 24 * 60 * MINUTE]),
-    sql(
-      `INSERT INTO code_requests (email, ip, at) SELECT ?1, ?2, ?3
-        WHERE (SELECT COUNT(*) FROM code_requests WHERE email = ?1 AND at > ?4) < ?5
-          AND (SELECT COUNT(*) FROM code_requests WHERE email = ?1) < ?6
-          AND (SELECT COUNT(*) FROM code_requests WHERE ip = ?2 AND at > ?7) < ?8 RETURNING id`,
-      [email, ip, now, now - 15 * MINUTE, CODES_PER_EMAIL.quarterHour, CODES_PER_EMAIL.day, now - 60 * MINUTE, CODES_PER_IP_HOUR],
-    ),
-  ]);
-  if (!request) throw new UserError(429, 'Too many codes have been asked for. Please try again later or contact the school office.');
-  waitUntil(
-    emailCode(email).catch(async (error) => {
-      console.error(error);
-      await run('UPDATE code_requests SET failed = 1 WHERE id = ?', [request.id]);
-    }),
+  const [family] = await q<{ id: number }>(
+    `UPDATE families SET failed_attempts = failed_attempts + 1,
+            locked_until = CASE WHEN (failed_attempts + 1) % ?1 = 0
+              THEN ?2 + MIN(?3 << MIN((failed_attempts + 1) / ?1 - 1, ?4), ?5) ELSE 0 END
+      WHERE token = ?6 AND locked_until <= ?2 RETURNING id`,
+    [ATTEMPTS, now, LOCK_MS, MAX_DOUBLINGS, MAX_LOCK_MS, token],
   );
-}
-
-async function emailCode(email: string): Promise<void> {
-  if (!(await q('SELECT 1 FROM contacts WHERE lower(email) = ? LIMIT 1', [email])).length) return;
-  const code = newCode();
-  await run(
-    `INSERT INTO login_codes (email, signature, expires_at) VALUES (?, ?, ?)
-     ON CONFLICT (email) DO UPDATE SET signature = excluded.signature, expires_at = excluded.expires_at, tries = 0`,
-    [email, await signCode(email, code), Date.now() + CODE_LIFE],
-  );
-  await sendCode(email, code);
-}
-
-/** Signs a parent in with the code sent to their email address. */
-export async function signIn(c: Context, address: unknown, code: unknown): Promise<void> {
-  const email = readEmail(address);
-  if (typeof code !== 'string' || !/^\d{6}$/.test(code)) throw new UserError(400, 'Please enter the 6 digits from the email.');
-  // Counted before it is checked, so many guesses sent at once cannot slip past the limit.
-  const [sent] = await q<{ signature: string }>(
-    'UPDATE login_codes SET tries = tries + 1 WHERE email = ? AND tries < ? AND expires_at > ? RETURNING signature',
-    [email, TRIES_PER_CODE, Date.now()],
-  );
-  const matches = sent && (await sameText(await signCode(email, code), sent.signature));
-  // Deleting it makes sure that a code works once, even if it is sent twice at the same moment.
-  if (!matches || !(await run('DELETE FROM login_codes WHERE email = ? AND signature = ?', [email, sent.signature]))) {
-    throw new UserError(401, 'That code is not right, or it has run out. Please check it or ask for a new one.');
+  if (!family) {
+    if ((await q('SELECT id FROM families WHERE token = ?', [token])).length) {
+      throw new UserError(429, 'Too many wrong tries. Please try again later or contact the school office.');
+    }
+    throw new UserError(404, 'This link does not work any more. Please ask the school office for a new one.');
   }
-  await setSignedCookie(c, COOKIE, email, await secret(), {
+  const contacts = await q<ContactRow>('SELECT position, mobile, mobile2 FROM contacts WHERE family_id = ? ORDER BY position', [family.id]);
+  const contact = contacts.find((k) => [k.mobile, k.mobile2].some((number) => number && number.endsWith(digits)));
+  if (!contact) {
+    throw new UserError(401, 'Those digits do not match the mobile numbers the school has for you. Please try again or contact the school office.');
+  }
+  await run('UPDATE families SET failed_attempts = 0, locked_until = 0 WHERE id = ?', [family.id]);
+
+  await setSignedCookie(c, COOKIE, `${token}:${contact.position}`, await secret(), {
     path: '/',
     httpOnly: true,
     secure: isSecure(c),
@@ -166,26 +125,26 @@ export async function familyPage(parent: Parent) {
          FROM children s
          LEFT JOIN classes i ON i.id = s.is_class_id LEFT JOIN teachers ti ON ti.id = i.teacher_id
          LEFT JOIN classes m ON m.id = s.i2a_class_id LEFT JOIN teachers tm ON tm.id = m.teacher_id
-        WHERE s.family_id IN ${OWN_FAMILIES} AND s.active = 1 ORDER BY s.first_name, s.last_name`,
-      [parent.email],
+        WHERE s.family_id = ? AND s.active = 1 ORDER BY s.first_name, s.last_name`,
+      [parent.familyId],
     ),
     sql(
       `SELECT b.child_id, a.subject, d.day, a.start_min, a.slots, t.name AS teacher_name, t.room
          FROM children s JOIN bookings b ON b.child_id = s.id JOIN appointments a ON a.booking_id = b.id
          JOIN days d ON d.id = a.day_id JOIN teachers t ON t.id = a.teacher_id
-        WHERE s.family_id IN ${OWN_FAMILIES} ORDER BY d.day, a.start_min`,
-      [parent.email],
+        WHERE s.family_id = ? ORDER BY d.day, a.start_min`,
+      [parent.familyId],
     ),
-    // Only the teachers these children have.
+    // Only the teachers this family's own children have.
     sql(
       `SELECT day_id, teacher_id, start_min FROM taken_slots
-        WHERE day_id IN (SELECT id FROM days WHERE day >= ?2)
+        WHERE day_id IN (SELECT id FROM days WHERE day >= ?)
           AND teacher_id IN (SELECT c.teacher_id FROM children s JOIN classes c ON c.id IN (s.is_class_id, s.i2a_class_id)
-                              WHERE s.family_id IN ${OWN_FAMILIES} AND s.active = 1)`,
-      [parent.email, now],
+                              WHERE s.family_id = ? AND s.active = 1)`,
+      [now, parent.familyId],
     ),
-    sql(`SELECT day_id, start_min FROM taken_slots WHERE family_id IN ${OWN_FAMILIES} AND day_id IN (SELECT id FROM days WHERE day >= ?2)`, [
-      parent.email,
+    sql('SELECT day_id, start_min FROM taken_slots WHERE family_id = ? AND day_id IN (SELECT id FROM days WHERE day >= ?)', [
+      parent.familyId,
       now,
     ]),
   ]);

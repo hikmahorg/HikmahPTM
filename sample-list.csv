@@ -1,5 +1,5 @@
 ID,Name,Surname,Classes,Teachers,Contact 1,C1 Email,C1 Mob,Contact 2,C2 Email,C2 Mob
 S1,Child One,Sample,"IS1, I2A 1","Teacher A, Teacher A",Parent One,one@example.com,07700 900001,Parent Two,,07700 900002
 S2,Child Two,Sample,"IS2, I2A 2","Teacher B, Teacher D",Parent One,one@example.com,07700 900001,Parent Two,,07700 900002
-S3,Child Three,Example,"IS2, I2A 3","Teacher B, Teacher C",Parent Three,three@example.com,07700 900003,,,
-S4,Child Four,Example,"IS1, I2A 1","Teacher A, Teacher A",Parent Four,four@example.com,07700 900004,,,
+S3,Child Three,Example,"IS2, I2A 3","Teacher B, Teacher C",Parent Three,,07700 900003,,,
+S4,Child Four,Example,"IS1, I2A 1","Teacher A, Teacher A",Parent Four,,07700 900004,,,

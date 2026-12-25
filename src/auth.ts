@@ -19,11 +19,6 @@ export const isSecure = (c: Context) => new URL(c.req.url).hostname !== 'localho
 
 const digest = (value: string) => crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
 
-/** Compares without revealing, by how long it takes, how much of a guess was right. */
-export async function sameText(a: string, b: string): Promise<boolean> {
-  return crypto.subtle.timingSafeEqual(await digest(a), await digest(b));
-}
-
 export async function login(c: Context, attempt: unknown): Promise<void> {
   const expected = password();
   // Cloudflare sets this header itself, so a visitor cannot choose it.
@@ -39,7 +34,7 @@ export async function login(c: Context, attempt: unknown): Promise<void> {
     ]),
   ]);
   if (!counted.length) throw new UserError(429, 'Too many wrong passwords. Please try again in 15 minutes.');
-  if (typeof attempt !== 'string' || !(await sameText(attempt, expected))) {
+  if (typeof attempt !== 'string' || !crypto.subtle.timingSafeEqual(await digest(attempt), await digest(expected))) {
     throw new UserError(401, 'That password is not right.');
   }
   await run('DELETE FROM login_failures WHERE ip = ?', [ip]);

@@ -3,9 +3,9 @@ import * as admin from './admin';
 import { login, logout, requireAdmin } from './auth';
 import { cancelBooking, createBooking } from './bookings';
 import { sendTestEmail } from './email';
-import { familyPage, requestCode, requireParent, signIn, signOut } from './families';
+import { familyPage, isSignedIn, requireParent, signIn } from './families';
 import { type Body, UserError } from './input';
-import { importList, saveFamily } from './roster';
+import { importList, newLink, saveFamily } from './roster';
 
 const app = new Hono();
 export default app;
@@ -25,17 +25,10 @@ app.use('*', async (c, next) => {
   c.header('X-Robots-Tag', 'noindex, nofollow');
 });
 
-app.post('/api/family/code', async (c) => {
-  await requestCode(c, (await readBody(c)).email);
-  return c.json({ ok: true });
-});
+app.post('/api/family/session', async (c) => c.json({ signedIn: await isSignedIn(c, (await readBody(c)).token) }));
 app.post('/api/family/signin', async (c) => {
   const body = await readBody(c);
-  await signIn(c, body.email, body.code);
-  return c.json({ ok: true });
-});
-app.post('/api/family/signout', (c) => {
-  signOut(c);
+  await signIn(c, body.token, body.digits);
   return c.json({ ok: true });
 });
 app.get('/api/family', async (c) => c.json(await familyPage(await requireParent(c))));
@@ -70,6 +63,7 @@ const saves = {
   days: admin.saveDay,
   blocks: admin.setBlocked,
   families: saveFamily,
+  links: newLink,
 };
 for (const [name, save] of Object.entries(saves)) {
   app.post(`/api/admin/${name}`, async (c) => {
