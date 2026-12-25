@@ -3,8 +3,8 @@ import { batch, isBrokenReference, isDuplicate, q, run, sql } from './db';
 import { type Body, integer, text, UserError } from './input';
 
 export async function overview() {
-  const [[settings], teachers, classes, days, appointments, blocked, families, contacts, children] = await batch<
-    [Settings, unknown, unknown, Day, unknown, unknown, { id: number }, { family_id: number }, { family_id: number }]
+  const [[settings], teachers, classes, days, appointments, blocked, families, contacts, children, [codes]] = await batch<
+    [Settings, unknown, unknown, Day, unknown, unknown, { id: number }, { family_id: number }, { family_id: number }, { failed: number }]
   >([
     sql('SELECT title, booking_open, combined_slots FROM settings'),
     sql('SELECT id, name, room FROM teachers ORDER BY name'),
@@ -27,12 +27,13 @@ export async function overview() {
         ORDER BY d.day, a.start_min, t.name`,
     ),
     sql('SELECT day_id, teacher_id, start_min FROM taken_slots WHERE appointment_id IS NULL'),
-    sql('SELECT id, token FROM families f WHERE EXISTS (SELECT 1 FROM children s WHERE s.family_id = f.id AND s.active = 1)'),
+    sql('SELECT id FROM families f WHERE EXISTS (SELECT 1 FROM children s WHERE s.family_id = f.id AND s.active = 1)'),
     sql('SELECT family_id, name, mobile, mobile2, email FROM contacts ORDER BY family_id, position'),
     sql(
       `SELECT s.id, s.family_id, s.school_id, s.first_name, s.last_name, s.is_class_id, s.i2a_class_id, b.id IS NOT NULL AS booked
          FROM children s LEFT JOIN bookings b ON b.child_id = s.id WHERE s.active = 1 ORDER BY s.last_name, s.first_name`,
     ),
+    sql('SELECT COUNT(*) AS failed FROM code_requests WHERE failed = 1 AND at > ?', [Date.now() - 24 * 60 * 60 * 1000]),
   ]);
   const contactsOf = Map.groupBy(contacts, (k) => k.family_id);
   const childrenOf = Map.groupBy(children, (s) => s.family_id);
@@ -43,6 +44,7 @@ export async function overview() {
     days,
     appointments,
     blocked,
+    failedEmails: codes.failed,
     families: families.map((f) => ({
       ...f,
       contacts: contactsOf.get(f.id) ?? [],

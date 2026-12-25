@@ -2,10 +2,9 @@
 import { guarded } from './admin';
 import type { Subject } from './bookings';
 import { batch, q, run, sql } from './db';
-import { type Body, integer, text, UserError } from './input';
+import { type Body, EMAIL, integer, text, UserError } from './input';
 import { ukPhone } from './phone';
 
-const EMAIL = /^[^@\s,;]+@[^@\s,;]+\.[a-z]{2,}$/i;
 const tidy = (value: string) => value.replace(/\s+/g, ' ').trim();
 const letters = (value: string) => value.toLowerCase().replace(/[^\p{L}]/gu, '');
 
@@ -139,7 +138,7 @@ function readList(csv: string) {
       const repeated = contacts.some((k) => letters(k.name) === letters(contact.name) && k.mobile === contact.mobile);
       if ((contact.name || contact.mobile || contact.email) && !repeated) contacts.push(contact);
     }
-    if (!contacts.some((k) => k.mobile)) problems.push(`${child}: no mobile number, so the parents cannot open their link`);
+    if (!contacts.some((k) => k.email)) problems.push(`${child}: no email address, so the parents cannot sign in`);
 
     // Brothers and sisters share a main contact. A child without one is a family alone.
     const main = contacts[0];
@@ -211,7 +210,7 @@ async function applyList(list: ReturnType<typeof readList>, leaving: number[]): 
     return { name, subject, teacher: teacherNames.get(letters(teacher)) ?? null };
   });
 
-  // A family is recognised by its children, so its link still works after the parents' details change.
+  // A family is recognised by its children, so it stays the same family after the parents' details change.
   const tokens = new Map(known.map((child) => [child.school_id, child.token]));
   const used = new Set<string>();
   const newTokens: string[] = [];
@@ -274,7 +273,7 @@ export async function saveFamily(body: Body): Promise<void> {
     i2aClass: s.i2aClassId === null ? null : integer(s.i2aClassId, 'an Ilm to Amal class'),
   }));
   if (!contacts.length || contacts.length > 3) throw new UserError(400, 'Please add at least one parent.');
-  if (!contacts.some((k) => k.mobile || k.mobile2)) throw new UserError(400, 'Please add a mobile number, as a parent needs it to open their link.');
+  if (!contacts.some((k) => k.email)) throw new UserError(400, 'Please add an email address, as a parent needs it to sign in.');
   if (!children.length) throw new UserError(400, 'Please add at least one child.');
 
   const id = body.id === undefined ? null : integer(body.id, 'a family');
@@ -321,12 +320,4 @@ export async function saveFamily(body: Body): Promise<void> {
     duplicate: 'Another child already has that school ID.',
     reference: 'That class no longer exists. Please refresh the page.',
   });
-}
-
-/** Replaces a family's link, for when it has gone to the wrong person. The old one stops working at once. */
-export async function newLink(body: Body): Promise<void> {
-  await run('UPDATE families SET token = ?, failed_attempts = 0, locked_until = 0 WHERE id = ?', [
-    crypto.randomUUID(),
-    integer(body.familyId, 'a family'),
-  ]);
 }

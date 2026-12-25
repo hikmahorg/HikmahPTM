@@ -17,6 +17,8 @@
   // Publishing sets up this address and its certificate. It is the only address the portal has.
   "routes": [{ "pattern": "consultations.hikmahmk.org.uk", "custom_domain": true }],
   "workers_dev": false,
+  // Sends the sign-in codes, and may only send from this address.
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["no-reply@hikmahmk.org.uk"] }],
   // Test copies of other branches would share the live database, so they get no address.
   "preview_urls": false
 }
