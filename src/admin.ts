@@ -1,19 +1,19 @@
 import { type Day, type Settings, SLOT_MINUTES, today } from './bookings';
 import { batch, isBrokenReference, isDuplicate, q, run, sql } from './db';
-import { type Body, integer, text, UserError } from './input';
+import { type Body, EMAIL, integer, text, UserError } from './input';
 
 export async function overview() {
   const [[settings], teachers, classes, days, appointments, blocked, families, contacts, children, [codes]] = await batch<
     [Settings, unknown, unknown, Day, unknown, unknown, { id: number }, { family_id: number }, { family_id: number }, { failed: number }]
   >([
     sql('SELECT title, booking_open, combined_slots FROM settings'),
-    sql('SELECT id, name, room FROM teachers ORDER BY name'),
+    sql('SELECT id, name, room, email FROM teachers ORDER BY name'),
     sql('SELECT id, name, subject, teacher_id FROM classes ORDER BY subject, name'),
     sql('SELECT id, day, start_min, end_min FROM days ORDER BY day'),
     sql(
       `SELECT a.id, a.booking_id, a.day_id, a.teacher_id, a.subject, a.start_min, a.slots, d.day,
               t.name AS teacher_name, t.room, i.name AS is_class, m.name AS i2a_class, s.family_id,
-              s.first_name || ' ' || s.last_name AS child_name, b.parent_name, b.phone, b.notes,
+              s.first_name || ' ' || s.last_name AS child_name, b.parent_name, b.phone, b.notes, a.email_failed,
               -- The child has left, or moved to another teacher, since this was booked.
               s.active = 0 OR (a.subject <> 'i2a' AND i.teacher_id IS NOT a.teacher_id)
                 OR (a.subject <> 'is' AND m.teacher_id IS NOT a.teacher_id) AS outdated
@@ -80,10 +80,12 @@ export async function saveSettings(body: Body): Promise<void> {
 export async function saveTeacher(body: Body): Promise<void> {
   const name = text(body.name, 'the teacher’s name', 80);
   const room = text(body.room, 'the room', 60, false);
+  const email = text(body.email, 'the email address', 120, false);
+  if (email && !EMAIL.test(email)) throw new UserError(400, `${email} does not look like an email address.`);
   await guarded(
     body.id === undefined
-      ? run('INSERT INTO teachers (name, room) VALUES (?, ?)', [name, room])
-      : run('UPDATE teachers SET name = ?, room = ? WHERE id = ?', [name, room, integer(body.id, 'a teacher')]),
+      ? run('INSERT INTO teachers (name, room, email) VALUES (?, ?, ?)', [name, room, email])
+      : run('UPDATE teachers SET name = ?, room = ?, email = ? WHERE id = ?', [name, room, email, integer(body.id, 'a teacher')]),
     { duplicate: 'There is already a teacher with that name.' },
   );
 }

@@ -315,6 +315,36 @@ test('the office emails a parent the link, and sees who has been emailed', async
   expect(others.every((at: unknown) => at === null)).toBe(true);
 });
 
+test('teachers are emailed when a visit is booked or cancelled', async () => {
+  await run("UPDATE teachers SET email = lower(name) || '@school.example' WHERE id IN (?, ?)", [SHARED, ISLAMIC]);
+  expect((await book(1, true, [600], { notes: 'Grandparent <b>too</b>' })).status).toBe(201);
+  await vi.waitFor(() => expect(emails).toHaveLength(1));
+  expect(emails[0].to).toBe('shared@school.example');
+  for (const words of ['Shared,', '4 January, 10:00 to 10:20', 'Islamic Studies (A) and Ilm to Amal (A)', 'Room: R1', 'Parent 1', 'Grandparent <b>too</b>']) expect(emails[0].text).toContain(words);
+  // Of two different teachers, only the one with an address is emailed.
+  expect((await book(1, false, [620, 630])).status).toBe(201);
+  await vi.waitFor(() => expect(emails).toHaveLength(2));
+  expect(emails[1]).toEqual({ to: 'islamic@school.example', text: expect.stringContaining('10:20 to 10:30') });
+  // A booking that is refused tells nobody.
+  expect((await book(2, true, [600])).status).toBe(409);
+
+  expect((await call('DELETE', '/api/family/bookings/101', undefined, cookies[1])).status).toBe(200);
+  expect((await call('DELETE', '/api/family/bookings/101', undefined, cookies[1])).status).toBe(404);
+  await vi.waitFor(() => expect(emails).toHaveLength(3));
+  expect(emails[2]).toEqual({ to: 'shared@school.example', text: expect.stringContaining('has been cancelled') });
+});
+
+test('a booking stands when the teacher cannot be emailed, and the office can see it', async () => {
+  await run("UPDATE teachers SET email = 'shared@school.example' WHERE id = ?", [SHARED]);
+  sending = false;
+  expect((await book(1, true, [600])).status).toBe(201);
+  const cookie = await signIn();
+  const visits = async () => (await call('GET', '/api/admin/overview', undefined, cookie)).data.appointments;
+  await vi.waitFor(async () => expect(await visits()).toMatchObject([{ email_failed: 1 }]));
+  sending = true;
+  expect(await taken()).toHaveLength(2);
+});
+
 test('the office is told when emails are not going out', async () => {
   sending = false;
   await codeFor(emailOf(1));
