@@ -184,6 +184,26 @@ function visitLength(teacher) {
   return lengths.length ? Math.min(...lengths) : single;
 }
 
+/** One teacher's day: the visits, the blocked times and the free times between them. */
+function teacherTimes(teacher, day) {
+  const mine = (x) => x.day_id === day.id && x.teacher_id === teacher.id;
+  const at = new Map();
+  for (const b of data.blocked.filter(mine)) at.set(b.start_min, true);
+  for (const a of data.appointments.filter(mine)) for (let start = a.start_min; start < a.start_min + a.minutes; start += STEP) at.set(start, a);
+  return timesOn(day, visitLength(teacher), (start) => at.get(start));
+}
+
+/** Teachers with more visits still to be booked than free times, and how many visits do not fit. */
+function shortOfTime() {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
+  const visits = data.families.flatMap((f) => f.children).flatMap((s) => s.visits);
+  return data.teachers.map((teacher) => {
+    const days = data.days.filter((d) => d.day >= today && !isAway(d.id, teacher.id));
+    const free = days.flatMap((d) => teacherTimes(teacher, d)).filter((slot) => !slot.by && !slot.short).length;
+    return { name: teacher.name, short: visits.filter((v) => v.teacherId === teacher.id).length - free };
+  }).filter((t) => t.short > 0).sort((a, b) => b.short - a.short);
+}
+
 function planView() {
   const day = data.days.find((d) => d.id === dayId);
   if (!day || !data.teachers.length) {
@@ -192,11 +212,8 @@ function planView() {
   const teachers = data.teachers.filter((t) => !planTeacher || t.id === Number(planTeacher));
   const shown = new Set(teachers.map((t) => t.id));
   const appointments = data.appointments.filter((a) => a.day_id === dayId && shown.has(a.teacher_id));
-  const at = new Map();
-  for (const b of data.blocked) if (b.day_id === dayId) at.set(`${b.teacher_id}:${b.start_min}`, true);
-  for (const a of appointments) for (let start = a.start_min; start < a.start_min + a.minutes; start += STEP) at.set(`${a.teacher_id}:${start}`, a);
   // Each teacher's times by when they start, as teachers can have visits of different lengths.
-  const columns = teachers.map((t) => ({ teacher: t, times: new Map(timesOn(day, visitLength(t), (start) => at.get(`${t.id}:${start}`)).map((slot) => [slot.start, slot])) }));
+  const columns = teachers.map((t) => ({ teacher: t, times: new Map(teacherTimes(t, day).map((slot) => [slot.start, slot])) }));
   const away = new Set(teachers.filter((t) => isAway(dayId, t.id)).map((t) => t.id));
   const free = columns.filter(({ teacher }) => !away.has(teacher.id)).flatMap(({ times }) => [...times.values()]).filter((slot) => !slot.by && !slot.short).length;
   const now = minutesNow(day);
@@ -415,6 +432,66 @@ function invite(family, contact) {
   return box;
 }
 
+/** Every address that "Email all parents" would send to. */
+const toEmail = () => new Set(data.families.filter(notEmailedYet).flatMap((f) => f.contacts.filter((k) => k.email && !k.invited_at).map((k) => k.email.toLowerCase())));
+
+/** The most emails that all of the portal may send in an hour. Most of it is used for this, and the rest is kept for sign-in codes. */
+const HOURLY = [['50', '50 an hour, or not sure'], ['200', '200 an hour'], ['500', '500 an hour or more']];
+
+function emailAll() {
+  const count = toEmail().size;
+  const short = shortOfTime();
+  const limit = select({}, HOURLY, String(data.mailing.hourly_limit));
+  const send = h('button', { class: 'btn' }, `Email ${plural(count, 'parent')}`);
+  const howLong = h('p', { class: 'small muted', 'aria-live': 'polite' });
+  const estimate = () => {
+    // The same pace as the server keeps.
+    const hours = count / Math.min(Number(limit.value) * 0.8, 300);
+    howLong.textContent = `This takes about ${hours < 1 ? plural(Math.max(5, Math.ceil(hours * 12) * 5), 'minute') : plural(Math.ceil(hours), 'hour')}, or longer while many parents are signing in. You can close this page, and stop it at any time.`;
+  };
+  limit.addEventListener('change', estimate);
+  estimate();
+  dialog.className = '';
+  dialog.replaceChildren(h('form', {
+    class: 'stack',
+    onsubmit: (event) => {
+      event.preventDefault();
+      send.disabled = true;
+      change('POST', 'mailing', { hourlyLimit: Number(limit.value) }, 'The emails are on their way.').then(() => { send.disabled = false; });
+    },
+  },
+    titled('Email all parents'),
+    h('p', {}, `The booking link goes to ${plural(count, 'parent')} who ${count === 1 ? 'has' : 'have'} not had it yet. Nobody is emailed twice.`),
+    !data.settings.booking_open && h('p', { class: 'err' }, 'Booking is closed, so parents cannot book yet. You can open it in Setup.'),
+    !data.days.length && h('p', { class: 'err' }, 'There are no consultation days yet, so parents cannot book.'),
+    data.days.length > 0 && short.length > 0 && h('div', { class: 'err' }, `${plural(short.length, 'teacher does', 'teachers do')} not have enough free time for every child, so some parents will not find a time:`,
+      h('ul', {}, short.map((t) => h('li', {}, `${t.name}, short by ${plural(t.short, 'visit')}`)))),
+    field('How many emails does your mail server allow?', limit),
+    howLong,
+    h('div', { class: 'choices' }, h('button', { type: 'button', class: 'btn sec', onclick: () => dialog.close() }, 'Go back'), send)));
+  dialog.showModal();
+}
+
+/** How far "Email all parents" has got. */
+function mailingCard() {
+  const { active, total, left, failed, paused_until: paused, error } = data.mailing;
+  if (!active && !failed.length) return null;
+  const stop = (done) => change('DELETE', 'mailing', undefined, done);
+  const problem = failed.length > 0 && h('p', { class: 'err' }, `Could not be sent to: ${failed.join(', ')}. Please check ${failed.length === 1 ? 'this address' : 'these addresses'}.`);
+  if (!active) return h('section', { class: 'card mailing', 'aria-label': 'Emails to parents' }, problem, h('div', {}, h('button', { class: 'btn sm sec', onclick: () => stop() }, 'Close')));
+  const sent = Math.max(0, total - left - failed.length);
+  return h('section', { class: 'card mailing', 'aria-label': 'Emails to parents' },
+    h('div', { class: 'between' }, h('div', {}, h('h2', {}, 'Emailing all parents'), h('p', { class: 'small muted' }, `${sent} of ${total} sent. This carries on if you close the page.`)),
+      h('button', { class: 'btn sm danger', onclick: async () => {
+        if (await ask('Stop emailing?', 'Parents who have been emailed keep their link. You can email the rest later.', 'Yes, stop', 'Carry on')) stop('Emailing has stopped.');
+      } }, 'Stop')),
+    h('progress', { max: total, value: sent, 'aria-label': 'Emails sent' }),
+    error && h('p', { class: 'err' }, `The last email could not be sent. ${error} It tries again by itself${paused > Date.now() ? ` at ${new Date(paused).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })}` : ' soon'}.`),
+    problem);
+}
+
+let updateFamilies; // redraws what the emails change, without touching a search being typed
+
 function familyRows() {
   const list = shownFamilies();
   if (!list.length) return [h('tr', {}, h('td', { colspan: 3, class: 'muted' }, data.families.length ? 'No families match. Try another search or show all.' : 'No families yet. Import your student list to begin.'))];
@@ -427,6 +504,12 @@ function familyRows() {
 
 function familiesView() {
   const body = h('tbody', {}, familyRows());
+  const mailing = h('div', { class: 'mailingbox' }, mailingCard());
+  updateFamilies = () => {
+    mailing.replaceChildren(...[mailingCard()].filter(Boolean));
+    if (!body.querySelector('button:disabled')) body.replaceChildren(...familyRows());
+  };
+  const count = toEmail().size;
   const update = (event) => {
     familyFilter.search = event.target.value;
     body.replaceChildren(...familyRows());
@@ -443,6 +526,7 @@ function familiesView() {
     h('div', { class: 'head' },
       h('div', {}, h('h1', {}, 'Families'), h('p', { class: 'muted' }, `${plural(data.families.length, 'family', 'families')}, ${toBook.filter((s) => s.status === 'booked').length} of ${toBook.length} children booked`)),
       h('div', { class: 'actions' }, file,
+        count > 0 && !data.mailing.active && h('button', { class: 'btn sm', onclick: emailAll }, `Email all parents (${count})`),
         h('button', { class: `btn sm ${children.length ? 'sec' : ''}`, onclick: () => file.click() }, 'Import student list'),
         h('button', { class: 'btn sm sec', onclick: () => editFamily() }, 'Add a family'),
         h('button', {
@@ -450,6 +534,7 @@ function familiesView() {
           onclick: () => saveCsv('parents.csv', [['Children', 'Parent', 'Mobile', 'Email'],
             ...shownFamilies().flatMap((f) => f.contacts.map((k) => [f.children.map(childName).join(', '), k.name, mobileOf(k), k.email]))]),
         }, 'Download list'))),
+    mailing,
     h('div', { class: 'note share' },
       h('p', {}, 'Every parent uses the same link: ', h('strong', {}, location.origin), '. They sign in with an email address listed here.'),
       h('button', {
@@ -791,10 +876,18 @@ addEventListener('beforeunload', (event) => { if (unsaved()) event.preventDefaul
 
 // The plan keeps itself current. Setup is left alone, so half-typed changes are never lost.
 setInterval(async () => {
-  if (!data || view !== 'plan' || dialog.open || document.hidden) return;
+  const live = () => view === 'plan' || (view === 'families' && data.mailing.active);
+  if (!data || !live() || dialog.open || document.hidden) return;
+  const from = view;
   try {
     await load();
-    if (view === 'plan' && !dialog.open) render();
+    if (view !== from || dialog.open) return;
+    if (view === 'plan') render();
+    else if (data.mailing.active) updateFamilies();
+    else {
+      render(); // the counts have changed too
+      if (!data.mailing.failed.length) toast('All parents have been emailed.');
+    }
   } catch (error) {
     if (error.status === 401) signIn('Please sign in again.');
   }

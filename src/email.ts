@@ -1,6 +1,6 @@
-import { q, run } from './db';
+import { batch, q, sql } from './db';
 import { type Body, EMAIL, integer, text, UserError } from './input';
-import { MailError, type Message, sendMail } from './smtp';
+import { MailError, sendMail } from './smtp';
 
 const NO_REPLY = 'Please do not reply to this email. If you need help, contact the school office.';
 const page = (body: string, name = '') => `<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#1d1d1b">
@@ -75,7 +75,11 @@ export async function sendTestEmail(body: Body): Promise<void> {
   const to = text(body.email, 'an email address', 120);
   if (!EMAIL.test(to)) throw new UserError(400, `${to} does not look like an email address.`);
   const words = 'This is a test from the parent consultations portal. If you can read it, the portal can send email.';
-  await sendForOffice({ to, subject: 'Test from the consultations portal', text: `Assalamu alaikum,\n\n${words}\n\nHikmah\n\n${NO_REPLY}`, html: page(`<p>${words}</p>`) });
+  try {
+    await sendMail({ to, subject: 'Test from the consultations portal', text: `Assalamu alaikum,\n\n${words}\n\nHikmah\n\n${NO_REPLY}`, html: page(`<p>${words}</p>`) });
+  } catch (error) {
+    throw forOffice(error);
+  }
 }
 
 /** Emails one parent the link to book, naming their children and the address to sign in with. */
@@ -86,10 +90,19 @@ export async function sendInvite(body: Body, link: string): Promise<void> {
   const [contact] = await q<{ name: string; email: string }>('SELECT name, email FROM contacts WHERE family_id = ? AND lower(email) = ? LIMIT 1', [familyId, email]);
   const children = await q<{ first_name: string }>('SELECT first_name FROM children WHERE family_id = ? AND active = 1 ORDER BY id', [familyId]);
   if (!contact || !children.length) throw new UserError(409, 'This family has changed. Please refresh the page.');
+  try {
+    await emailLink(contact, children, link);
+  } catch (error) {
+    throw forOffice(error);
+  }
+}
+
+/** Emails a parent the link and notes when, so that they are not emailed again by mistake. */
+export async function emailLink(contact: { name: string; email: string }, children: { first_name: string }[], link: string): Promise<void> {
   const names = new Intl.ListFormat('en-GB').format(children.map((s) => s.first_name));
   const ask = `Please book your parent consultation for ${names} here:`;
   const how = `Enter this email address (${contact.email}) and we will email you a code to sign in.`;
-  await sendForOffice({
+  await sendMail({
     to: contact.email,
     subject: 'Book your parent consultation',
     text: `Assalamu alaikum ${contact.name},\n\n${ask}\n${link}\n\n${how}\n\nJazakAllah khair,\nHikmah\n\n${NO_REPLY}`,
@@ -102,17 +115,14 @@ export async function sendInvite(body: Body, link: string): Promise<void> {
       ` ${escape(contact.name)}`,
     ),
   });
-  await run('INSERT INTO invites (email, at) VALUES (?, ?) ON CONFLICT (email) DO UPDATE SET at = excluded.at', [email, Date.now()]);
+  const email = contact.email.toLowerCase();
+  await batch([
+    sql('INSERT INTO invites (email, at) VALUES (?, ?) ON CONFLICT (email) DO UPDATE SET at = excluded.at', [email, Date.now()]),
+    sql('DELETE FROM invite_queue WHERE email = ?', [email]),
+  ]);
 }
 
-/** Sends an email that someone in the office is waiting for, and tells them why if it fails. */
-async function sendForOffice(message: Message): Promise<void> {
-  try {
-    await sendMail(message);
-  } catch (error) {
-    if (error instanceof MailError) throw new UserError(502, error.message);
-    throw error;
-  }
-}
+/** Tells someone in the office, who is waiting for an email to be sent, why it was not. */
+const forOffice = (error: unknown) => (error instanceof MailError ? new UserError(502, error.message) : error);
 
 const escape = (value: string) => value.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);

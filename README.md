@@ -19,7 +19,7 @@ Parents sign in with their email address and a code sent to it, see their own ch
 
 - **Day plan:** what still needs doing, then every teacher side by side or one at a time, with a print version. Press an empty time to block it for one teacher. It also prints a page for each teacher with their booked visits.
 - **All bookings:** search, filter, print, or download for Excel.
-- **Families:** import the student list, see who has not booked yet, and email each parent the link, with a note of who has been emailed. It warns when sign-in emails are not going out.
+- **Families:** import the student list, see who has not booked yet, and email the link to one parent or to everyone who has not had it, with a note of who has been emailed. Emailing everyone carries on by itself, a few emails at a time, and can be stopped. It warns when sign-in emails are not going out.
 - **Setup:** teachers with their rooms and email addresses, classes, consultation days with a break for everyone, teachers who are away on a day, and opening or closing booking.
 
 ### The student list
@@ -63,7 +63,7 @@ Children's details are stored in the D1 database `parent-consultation`, which is
 4. Sign-in codes are sent through the domain's own mail server. In the web hosting's cPanel, open **Email Accounts**, create a mailbox only for this, and press **Connect Devices** to see the outgoing server. The portal always uses port 465 with SSL/TLS. If the server is `mail.` followed by the domain, its DNS record in Cloudflare must be **DNS only** (grey cloud), as mail cannot pass through Cloudflare's proxy. Never turn on Cloudflare **Email Routing** for this domain, as that would take over its incoming email.
 5. Publishing also sets up `consultations.hikmahmk.org.uk`, which needs the domain in the same Cloudflare account. In the domain's **SSL/TLS, Edge Certificates**, turn on **Always Use HTTPS**.
 6. Open `/admin` on that address. Import the student list in Families, then add rooms and days in Setup.
-7. In Setup, use **Send a test email** and check that it arrives. It shows what the mail server said if it fails. Then sign in as a parent with your own email address, and send the link from Families. Web hosts limit how many emails a domain can send in an hour, so find out the limit and invite families in groups if needed.
+7. In Setup, use **Send a test email** and check that it arrives. It shows what the mail server said if it fails. Then sign in as a parent with your own email address, and send the link from Families. Web hosts limit how many emails a domain can send in an hour, so find out the limit and choose it when you press **Email all parents**. The portal then keeps to about 80% of it, counting sign-in codes and emails to teachers too.
 
 Database changes go in a new numbered file in `migrations/`; never edit one that has already run. Apply them before merging the code that needs them, with `npx wrangler login` and `npx wrangler d1 migrations apply DB --remote`. `npm run deploy` does that and publishes from your own computer.
 
