@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { generateSignedCookie } from 'hono/cookie';
 import { beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import app from '../src/app';
+import { timesOn } from '../public/static/common.js';
 import { q, run } from '../src/db';
 import { parseCsv } from '../src/roster';
 import type { Message } from '../src/smtp';
@@ -67,13 +68,13 @@ function request(family: number, shared: boolean, times: number[], extra: object
 const book = (family: number, shared: boolean, times: number[], extra: object = {}) =>
   call('POST', '/api/family/bookings', request(family, shared, times, extra), cookies[family]);
 const signIn = async () => (await call('POST', '/api/admin/login', { password: 'test-password' })).cookie;
-const taken = () => q('SELECT day_id, teacher_id, start_min FROM taken_slots ORDER BY teacher_id, start_min');
+const taken = () => q('SELECT DISTINCT day_id, teacher_id, start_min / 10 * 10 AS start_min FROM taken_slots ORDER BY teacher_id, start_min');
 
 beforeAll(() => applyD1Migrations(env.DB, env.TEST_MIGRATIONS));
 
 beforeEach(async () => {
   for (const table of ['login_failures', 'login_codes', 'code_requests', 'invites', 'bookings', 'taken_slots', 'children', 'families', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
-  await run("UPDATE settings SET title = 'Parent Consultations', booking_open = 1, combined_slots = 2");
+  await run("UPDATE settings SET title = 'Parent Consultations', booking_open = 1, single_minutes = 10, combined_minutes = 20");
   await run("INSERT INTO teachers (id, name, room) VALUES (1, 'Shared', 'R1'), (2, 'Islamic', 'R2'), (3, 'Ilm', 'R3')");
   await run("INSERT INTO classes (id, name, subject, teacher_id) VALUES (1, 'A', 'is', 1), (2, 'A', 'i2a', 1), (3, 'B', 'is', 2), (4, 'B', 'i2a', 3)");
   await run("INSERT INTO days (id, day, start_min, end_min) VALUES (1, '2099-01-04', 600, 660), (2, '2020-01-05', 600, 660)");
@@ -99,11 +100,11 @@ test('one teacher for both subjects gives one visit across two slots in a row', 
   const page = (await call('GET', '/api/family', undefined, cookies[1])).data;
   const child = page.children.find((s: { id: number }) => s.id === 101);
   expect(child.appointments).toHaveLength(1);
-  expect(child.appointments[0]).toMatchObject({ subject: 'both', start_min: 600, slots: 2 });
+  expect(child.appointments[0]).toMatchObject({ subject: 'both', start_min: 600, minutes: 20 });
 });
 
 test('the office can shorten that visit to one slot', async () => {
-  await run('UPDATE settings SET combined_slots = 1');
+  await run('UPDATE settings SET combined_minutes = 10');
   expect((await book(1, true, [650])).status).toBe(201);
   expect(await taken()).toHaveLength(1);
 });
@@ -188,7 +189,7 @@ test('a parent sees their own children only, and nothing about who took other sl
   await book(2, true, [600], { notes: 'private note' });
   const { data } = await call('GET', '/api/family', undefined, cookies[1]);
   expect(data.children.map((s: { id: number }) => s.id).sort()).toEqual([101, 201]);
-  expect(data.taken).toHaveLength(2);
+  expect(data.taken).toHaveLength(10);
   expect(data.mine).toHaveLength(0);
   const page = JSON.stringify(data);
   for (const secret of ['Kid2', 'Parent 2', '900002', emailOf(2), 'private note', 'token-']) expect(page).not.toContain(secret);
@@ -468,7 +469,7 @@ test('the admin overview shows who is coming, and the office can cancel', async 
 test('a blocked slot cannot be booked, and a booked slot cannot be blocked or freed by unblocking', async () => {
   const cookie = await signIn();
   const block = (start: number, blocked: boolean) =>
-    call('POST', '/api/admin/blocks', { dayId: DAY, teacherId: SHARED, start, blocked }, cookie);
+    call('POST', '/api/admin/blocks', { dayId: DAY, teacherId: SHARED, start, minutes: 10, blocked }, cookie);
   expect((await block(600, true)).status).toBe(200);
   expect((await book(1, true, [600])).status).toBe(409);
   expect((await block(600, false)).status).toBe(200);
@@ -498,7 +499,7 @@ test('setup changes that would strand a booking are refused', async () => {
 
 test('shortening a day clears the breaks that no longer fit in it', async () => {
   const cookie = await signIn();
-  for (const start of [600, 650]) await call('POST', '/api/admin/blocks', { dayId: DAY, teacherId: SHARED, start, blocked: true }, cookie);
+  for (const start of [600, 650]) await call('POST', '/api/admin/blocks', { dayId: DAY, teacherId: SHARED, start, blocked: true, minutes: 10 }, cookie);
   const save = (id: number) => call('POST', '/api/admin/days', { id, day: '2099-01-04', start: 600, end: 650 }, cookie);
   expect((await save(DAY)).status).toBe(200);
   expect(await taken()).toEqual([{ day_id: DAY, teacher_id: SHARED, start_min: 600 }]);
@@ -510,7 +511,7 @@ test('nobody can be booked during the break', async () => {
   const save = (breakStart: number, breakEnd: number, id: number | null = DAY) =>
     call('POST', '/api/admin/days', { id: id ?? undefined, day: id ? '2099-01-04' : '2099-02-01', start: 600, end: 660, breakStart, breakEnd }, cookie);
   for (const [from, to] of [[620, 0], [0, 630], [630, 620], [600, 620], [640, 660], [625, 640]]) expect((await save(from, to)).status).toBe(400);
-  const block = (start: number) => call('POST', '/api/admin/blocks', { dayId: DAY, teacherId: SHARED, start, blocked: true }, cookie);
+  const block = (start: number) => call('POST', '/api/admin/blocks', { dayId: DAY, teacherId: SHARED, start, blocked: true, minutes: 10 }, cookie);
   for (const start of [610, 620]) expect((await block(start)).status).toBe(200);
   expect((await save(620, 640)).status).toBe(200);
   // Only the block outside the break is still needed.
@@ -527,6 +528,50 @@ test('nobody can be booked during the break', async () => {
   expect((await save(620, 650)).status).toBe(409);
   expect((await save(0, 0)).status).toBe(200);
   expect((await save(620, 640, null)).status).toBe(200);
+});
+
+test('visits of 6 and 10 minutes follow each other without gaps or overlaps', async () => {
+  const cookie = await signIn();
+  const save = (singleMinutes: unknown, combinedMinutes: unknown) =>
+    call('POST', '/api/admin/settings', { title: 'Consultations', open: true, singleMinutes, combinedMinutes }, cookie);
+  for (const [single, combined] of [[5, 10], [6, 32], [0, 10], ['6', 10]]) expect((await save(single, combined)).status).toBe(400);
+  expect((await save(6, 10)).status).toBe(200);
+
+  // Two different teachers, straight after each other.
+  expect((await book(1, false, [600, 604])).status).toBe(400);
+  expect((await book(1, false, [600, 606])).status).toBe(201);
+  // The same family, now with a third teacher.
+  for (const start of [596, 602, 610, 601]) expect((await book(1, true, [start])).status).not.toBe(201);
+  expect((await book(1, true, [612])).status).toBe(201);
+  // Another family overlapping the 10-minute visit at either end, then fitting on both sides.
+  for (const start of [604, 620]) expect((await book(2, true, [start])).status).toBe(409);
+  expect((await book(2, true, [602])).status).toBe(201);
+  expect((await book(3, true, [622])).status).toBe(201);
+  expect((await book(4, true, [652])).status).toBe(400);
+  const visits = await q('SELECT teacher_id, start_min, minutes FROM appointments ORDER BY teacher_id, start_min');
+  expect(visits).toEqual([
+    { teacher_id: SHARED, start_min: 602, minutes: 10 },
+    { teacher_id: SHARED, start_min: 612, minutes: 10 },
+    { teacher_id: SHARED, start_min: 622, minutes: 10 },
+    { teacher_id: ISLAMIC, start_min: 600, minutes: 6 },
+    { teacher_id: ILM, start_min: 606, minutes: 6 },
+  ]);
+});
+
+test('the times shown fill the day around the break and other visits', () => {
+  const day = { start_min: 660, end_min: 840, break_start: 720, break_end: 750 };
+  const starts = (minutes: number, takenBy: (start: number) => unknown = () => false) =>
+    timesOn(day, minutes, takenBy).filter((t: any) => !t.short).map((t: any) => t.start);
+  expect(starts(6)).toHaveLength(25);
+  expect(starts(10)).toHaveLength(15);
+  expect(starts(6).slice(8, 12)).toEqual([708, 714, 750, 756]);
+  // After a 10-minute visit at 11:06, the next 6-minute one starts at 11:16.
+  const visit = { minutes: 10 };
+  expect(timesOn(day, 6, (start: number) => start >= 666 && start < 676 && visit).slice(0, 3)).toMatchObject([
+    { start: 660, end: 666, by: null }, { start: 666, end: 676, by: visit }, { start: 676, end: 682, by: null },
+  ]);
+  // Four minutes left between two visits are too short to offer.
+  expect(starts(6, (start) => (start >= 660 && start < 670) || (start >= 674 && start < 680)).slice(0, 4)).toEqual([660, 666, 674, 680]);
 });
 
 test('sign-in cookies are only sent over https on the real site', async () => {

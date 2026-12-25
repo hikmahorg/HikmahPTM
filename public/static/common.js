@@ -75,16 +75,36 @@ export async function api(method, path, body) {
 
 export const time = (minutes) =>
   `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-export const range = (start, slots) => `${time(start)} to ${time(start + slots * 10)}`;
+export const range = (start, minutes) => `${time(start)} to ${time(start + minutes)}`;
 export const minutesOf = (value) => {
   const [hours, minutes] = value.split(':').map(Number);
   return hours * 60 + minutes;
 };
 
-/** Every time a visit could start on a day, leaving out the break. */
-export const startsOn = (day) =>
-  Array.from({ length: Math.ceil((day.end_min - day.start_min) / 10) }, (_, i) => day.start_min + i * 10).filter((start) => !inBreak(day, start));
+/** Time is booked in steps of this many minutes. */
+export const STEP = 2;
 export const inBreak = (day, start) => start >= day.break_start && start < day.break_end;
+/** The parts of a day either side of its break, each as [start, end]. */
+export const sessions = (day) =>
+  day.break_end ? [[day.start_min, day.break_start], [day.break_end, day.end_min]] : [[day.start_min, day.end_min]];
+
+/**
+ * Splits one teacher's day into the times to show, each following on from the last so that no time is wasted.
+ * `takenBy(start)` says what fills a step: a visit with its own length in minutes, `true`, or nothing.
+ * Free time that is too little for a visit of `minutes` comes back with `short` set.
+ */
+export function timesOn(day, minutes, takenBy) {
+  const times = [];
+  for (const [from, to] of sessions(day)) {
+    for (let start = from, end; start < to; start = end) {
+      const by = takenBy(start) || null;
+      const length = by?.minutes ?? minutes;
+      for (end = start + STEP; end < to && end < start + length && (takenBy(end) || null) === by;) end += STEP;
+      times.push({ start, end, by, short: !by && end - start < minutes });
+    }
+  }
+  return times;
+}
 
 export function date(day, weekday = 'long') {
   return new Date(`${day}T12:00:00Z`).toLocaleDateString('en-GB', {
