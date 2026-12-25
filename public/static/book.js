@@ -75,6 +75,7 @@ function familyStep() {
     message && h('p', { class: 'err', role: 'alert' }, message),
     portal.children.length ? portal.children.map(childCard) : h('p', { class: 'note' }, 'There are no children on your list. Please contact the school office.'),
     h('p', { class: 'small muted' }, 'Is something wrong with these details? Please contact the school office.'),
+    h('div', {}, h('button', { type: 'button', class: 'btn sm sec', onclick: signOut }, 'Sign out')),
   ].flat();
 }
 
@@ -164,7 +165,7 @@ async function book() {
     });
     child = null;
     picks = {};
-    notice = `${name}’s booking is confirmed. Open your link again at any time to see it.`;
+    notice = `${name}’s booking is confirmed. Come back at any time to see it.`;
     await refresh().catch(() => location.reload());
   } catch (error) {
     if (error.status === 401) return location.reload();
@@ -201,40 +202,66 @@ setInterval(async () => {
   }
 }, 10_000);
 
-function signInPage(token, error) {
-  const digits = h('input', { class: 'digits', inputmode: 'numeric', pattern: '[0-9]{4}', maxlength: 4, required: true, autocomplete: 'off', title: '4 digits' });
+function signInCard(error, intro, field, button, submit, ...extra) {
   app.replaceChildren(
-    h('div', { class: 'hello' }, h('h1', {}, 'Parent Consultations'), h('p', { class: 'muted' }, 'To keep your children’s details private, please confirm it is you.')),
+    h('div', { class: 'hello' }, h('h1', {}, 'Parent Consultations'), h('p', { class: 'muted' }, intro)),
     h('form', {
       class: 'card',
       onsubmit: async (event) => {
         event.preventDefault();
-        try {
-          await api('POST', 'family/signin', { token, digits: digits.value });
-          await start();
-        } catch (failure) {
-          signInPage(token, failure.message);
-        }
+        const pressed = event.submitter;
+        if (pressed) pressed.disabled = true;
+        await submit();
       },
+    }, field, error ? h('p', { class: 'err', role: 'alert' }, error) : null, h('button', { class: 'btn' }, button), extra));
+  field.querySelector('input').focus();
+}
+
+function emailPage(error, value = '') {
+  const email = h('input', { type: 'email', name: 'email', autocomplete: 'email', required: true, maxlength: 120, value });
+  signInCard(error, 'Enter your email address and we will send you a code to sign in.',
+    h('label', { class: 'field' }, 'Your email address', email, h('small', {}, 'Use the address the school has for you.')),
+    'Email me a code', () => askCode(email.value.trim()));
+}
+
+async function askCode(email) {
+  try {
+    await api('POST', 'family/code', { email });
+    codePage(email);
+  } catch (error) {
+    emailPage(error.message, email);
+  }
+}
+
+function codePage(email, error) {
+  const code = h('input', { class: 'digits', inputmode: 'numeric', pattern: '[0-9]{6}', maxlength: 6, required: true, autocomplete: 'one-time-code', title: '6 digits' });
+  signInCard(error, `If the school has ${email} for you, a 6-digit code is on its way. If nothing arrives in a few minutes, check your junk folder, then contact the school office.`,
+    h('label', { class: 'field' }, 'Code from the email', code, h('small', {}, 'It works for 10 minutes.')),
+    'Sign in', async () => {
+      try {
+        await api('POST', 'family/signin', { email, code: code.value });
+      } catch (failure) {
+        return codePage(email, failure.message);
+      }
+      await start();
     },
-      h('label', { class: 'field' }, 'Last 4 digits of your mobile number', digits, h('small', {}, 'The number the school has for you.')),
-      error ? h('p', { class: 'err', role: 'alert' }, error) : null,
-      h('button', { class: 'btn' }, 'Continue')));
-  digits.focus();
+    h('button', { type: 'button', class: 'btn sec', onclick: () => emailPage('', email) }, 'Send a new code'));
+}
+
+async function signOut() {
+  await api('POST', 'family/signout', {}).catch(() => {});
+  location.reload();
 }
 
 async function start() {
-  const token = location.hash.slice(1);
   try {
-    // The part after # never leaves the browser in an address, so links are not written to server logs.
-    if (token && !(await api('POST', 'family/session', { token })).signedIn) return signInPage(token);
     child = null;
     await refresh();
     render(true);
   } catch (error) {
-    app.replaceChildren(h('h1', {}, 'Parent Consultations'), h('p', { class: error.status === 401 ? 'note' : 'err', role: 'alert' }, error.message));
+    if (error.status === 401) return emailPage();
+    app.replaceChildren(h('h1', {}, 'Parent Consultations'), h('p', { class: 'err', role: 'alert' }, error.message));
   }
 }
 
-addEventListener('hashchange', start);
 start();
