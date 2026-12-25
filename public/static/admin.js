@@ -1,4 +1,4 @@
-import { api, date, h, minutesOf, range, select, SUBJECTS, time } from './common.js';
+import { api, ask, date, h, icon, minutesOf, range, select, SUBJECTS, time } from './common.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('dialog');
@@ -7,16 +7,44 @@ const VIEWS = { plan: 'Day plan', bookings: 'All bookings', families: 'Families'
 let data;
 let view = 'plan';
 let dayId;
-let message = null; // { ok, text }
-const filter = { search: '', day: '', teacher: '' };
+let planTeacher = ''; // one teacher's id, or '' for all of them
+let setupTab = 'booking';
+let tasksOpen = true;
+let unsaved = () => false; // whether the page on screen has changes that are not saved
+const filter = { search: '', day: '', teacher: '', check: '' };
 const familyFilter = { search: '', status: '' };
 
 const OUTDATED = 'This child has left or changed teacher since booking, so this visit needs checking.';
+const NOT_EMAILED = 'The email to this teacher could not be sent, so please tell them about this visit.';
 const classesOf = (a) => [a.is_class, a.i2a_class].filter(Boolean).join(', ');
 
 const brand = () =>
   h('div', { class: 'brand' }, h('img', { src: '/static/brand/tree.png', alt: '', width: 42, height: 31 }),
     h('span', {}, h('span', { class: 'brand-name' }, 'HIKMAH'), h('span', { class: 'brand-sub' }, 'Consultations admin')));
+
+/** Shows how something went, over the page so it is seen wherever they have scrolled to. An error stays until it is closed. */
+let toastTimer;
+function toast(text, ok = true, action) {
+  clearTimeout(toastTimer);
+  document.querySelector('.toast')?.remove();
+  const box = h('div', { class: `toast ${ok ? '' : 'bad'}`, role: ok ? 'status' : 'alert' }, h('span', {}, text),
+    action && h('button', { class: 'link', onclick: () => { box.remove(); action.run(); } }, action.label),
+    h('button', { class: 'close', 'aria-label': 'Close', onclick: () => box.remove() }, icon('close')));
+  document.body.append(box);
+  if (ok) toastTimer = setTimeout(() => box.remove(), 7000);
+}
+
+/** Shows an error where it can be seen: inside the open window, or over the page. */
+function fail(text) {
+  if (!dialog.open) return toast(text, false);
+  dialog.querySelector('.err.failed')?.remove();
+  const box = h('p', { class: 'err failed', role: 'alert' }, text);
+  dialog.querySelector('.stack').append(box);
+  box.scrollIntoView({ block: 'nearest' });
+}
+
+const titled = (title, ...extra) => h('div', { class: 'between' }, h('div', {}, h('h2', {}, title), extra),
+  h('button', { type: 'button', class: 'close', 'aria-label': 'Close', onclick: () => dialog.close() }, icon('close')));
 
 async function load() {
   data = await api('GET', 'admin/overview');
@@ -26,25 +54,35 @@ async function load() {
   }
 }
 
-/** Runs a change, then reloads everything and shows how it went. */
-async function change(method, path, body, done) {
+/** Runs a change, then reloads everything and shows how it went. Returns whether it worked. */
+async function change(method, path, body, done, action) {
   try {
     await api(method, `admin/${path}`, body);
-    message = done ? { ok: true, text: done } : null;
+    dialog.close();
+    await load();
   } catch (error) {
-    if (error.status === 401) return signIn(error.message);
-    // Drawing the page again would throw away what was typed, so leave the form as it is.
-    if (view === 'setup' || dialog.open) return alert(error.message);
-    message = { ok: false, text: error.message };
+    if (error.status === 401) signIn(error.message);
+    else fail(error.message);
+    return false;
   }
-  dialog.close();
-  await load();
   render();
+  if (done) toast(done, true, action);
+  return true;
+}
+
+/** Leaves the page on screen, unless they want to go back and save first. */
+async function show(next, prepare) {
+  if (unsaved() && !(await ask('Leave without saving?', 'You have changes on this page that are not saved.', 'Leave without saving', 'Stay here'))) return;
+  prepare?.();
+  view = next;
+  render();
+  scrollTo(0, 0);
 }
 
 function signIn(error) {
   if (dialog.open) dialog.close();
   data = undefined;
+  unsaved = () => false;
   const input = h('input', { type: 'password', required: true, autocomplete: 'current-password' });
   app.replaceChildren(h('main', { class: 'wrap' }, brand(), h('h1', {}, 'Sign in'),
     error && h('p', { class: 'err', role: 'alert' }, error),
@@ -68,7 +106,7 @@ function signIn(error) {
 
 const checkPill = (a) => [
   a.outdated ? h('span', { class: 'pill bad', title: OUTDATED }, 'Check') : null,
-  a.email_failed ? h('span', { class: 'pill bad', title: 'The email to this teacher could not be sent, so please tell them about this visit.' }, 'Teacher not emailed') : null,
+  a.email_failed ? h('span', { class: 'pill bad', title: NOT_EMAILED }, 'Teacher not emailed') : null,
 ];
 
 function details(a) {
@@ -76,7 +114,7 @@ function details(a) {
   const others = data.appointments.filter((x) => x.booking_id === a.booking_id && x.id !== a.id);
   const row = (label, value) => value && [h('dt', {}, label), h('dd', {}, value)];
   dialog.replaceChildren(h('div', { class: 'stack' },
-    h('h2', {}, a.child_name),
+    titled(a.child_name),
     h('dl', {},
       row('When', `${date(a.day)}, ${range(a.start_min, a.slots)}`),
       row('Teacher', [a.teacher_name, a.room].filter(Boolean).join(', ')),
@@ -87,30 +125,64 @@ function details(a) {
       row('Mobile', h('a', { href: `tel:${a.phone.replace(/[^\d+]/g, '')}` }, a.phone)),
       row('Note', a.notes)),
     a.outdated ? h('p', { class: 'err' }, OUTDATED) : null,
-    h('div', { class: 'actions' },
-      h('button', { class: 'btn sm', onclick: () => dialog.close() }, 'Close'),
-      h('button', {
-        class: 'btn sm danger',
-        onclick: () => {
-          const what = others.length ? 'both consultations' : 'the consultation';
-          if (!confirm(`Cancel ${what} for ${a.child_name}? The parent is not told automatically.`)) return;
-          dialog.close();
-          change('DELETE', `bookings/${a.booking_id}`, undefined, `The booking for ${a.child_name} is cancelled.`);
-        },
-      }, 'Cancel booking'))));
+    a.email_failed ? h('p', { class: 'err' }, NOT_EMAILED) : null,
+    h('div', {}, h('button', {
+      class: 'btn sm danger',
+      onclick: async () => {
+        const sure = await ask(`Cancel ${others.length ? 'both visits' : 'the visit'} for ${a.child_name}?`,
+          'The time is offered to other parents straight away. The parent is not told automatically.', 'Yes, cancel', 'Keep booking');
+        if (sure) change('DELETE', `bookings/${a.booking_id}`, undefined, `The booking for ${a.child_name} is cancelled.`);
+      },
+    }, 'Cancel booking'))));
   dialog.showModal();
+}
+
+const openSetup = (tab) => show('setup', () => { setupTab = tab; });
+const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+/** What the office still has to do, each with a button that goes straight to it. */
+function tasks() {
+  const noEmail = data.teachers.filter((t) => !t.email).length;
+  const noRoom = data.teachers.filter((t) => !t.room).length;
+  const noTeacher = data.classes.filter((c) => !c.teacher_id).length;
+  const toCheck = data.appointments.filter((a) => a.outdated || a.email_failed).length;
+  const notEmailed = data.families.filter((f) => f.contacts.some((k) => k.email && !k.invited_at)).length;
+  const list = [
+    !data.families.length && ['Import your student list', 'Import', () => show('families')],
+    !data.days.length && ['Add the consultation days', 'Add days', () => openSetup('days')],
+    toCheck > 0 && [`${plural(toCheck, 'booking needs', 'bookings need')} checking`, 'See them', () => show('bookings', () => { Object.assign(filter, { search: '', day: '', teacher: '', check: '1' }); })],
+    data.failedEmails > 0 && [`${plural(data.failedEmails, 'sign-in email')} could not be sent in the last day`, 'Test email', () => openSetup('email')],
+    noTeacher > 0 && [`${plural(noTeacher, 'class has', 'classes have')} no teacher, so parents cannot book`, 'Set teachers', () => openSetup('classes')],
+    noRoom > 0 && [`${plural(noRoom, 'teacher has', 'teachers have')} no room set`, 'Add rooms', () => openSetup('teachers')],
+    noEmail > 0 && [`${plural(noEmail, 'teacher has', 'teachers have')} no email, so they are not told about bookings`, 'Add emails', () => openSetup('teachers')],
+    !data.settings.booking_open && ['Booking is closed to parents', 'Open booking', () => openSetup('booking')],
+    notEmailed > 0 && [`${plural(notEmailed, 'family has', 'families have')} a parent who has not been emailed the link`, 'See them', () => show('families', () => { Object.assign(familyFilter, { search: '', status: 'notemailed' }); })],
+  ].filter(Boolean);
+  if (!list.length) return null;
+  return h('details', { class: 'tasks noprint', open: tasksOpen, ontoggle: (event) => { tasksOpen = event.target.open; } },
+    h('summary', {}, `To do (${list.length})`),
+    h('ul', {}, list.map(([text, label, run]) => h('li', {}, h('span', {}, text), h('button', { class: 'link', onclick: run }, label)))));
+}
+
+/** The time at the school, as minutes, if the day on screen is today. */
+function minutesNow(day) {
+  const [today, clock] = new Date().toLocaleString('sv-SE', { timeZone: 'Europe/London' }).split(' ');
+  return today === day.day ? minutesOf(clock) : -1;
 }
 
 function planView() {
   const day = data.days.find((d) => d.id === dayId);
   if (!day || !data.teachers.length) {
-    return [h('h1', {}, 'Day plan'), h('p', { class: 'note' }, 'Import your student list in Families, then add the consultation days in Setup.')];
+    return [h('h1', {}, 'Day plan'), h('p', { class: 'muted' }, 'Your plan for each day will show here once these are done.'), tasks()];
   }
-  const appointments = data.appointments.filter((a) => a.day_id === dayId);
+  const teachers = data.teachers.filter((t) => !planTeacher || t.id === Number(planTeacher));
+  const shown = new Set(teachers.map((t) => t.id));
+  const appointments = data.appointments.filter((a) => a.day_id === dayId && shown.has(a.teacher_id));
   const at = new Map();
   for (const a of appointments) for (let i = 0; i < a.slots; i++) at.set(`${a.teacher_id}:${a.start_min + i * 10}`, a);
-  const blocked = new Set(data.blocked.filter((b) => b.day_id === dayId).map((b) => `${b.teacher_id}:${b.start_min}`));
-  const total = ((day.end_min - day.start_min) / 10) * data.teachers.length;
+  const blocked = new Set(data.blocked.filter((b) => b.day_id === dayId && shown.has(b.teacher_id)).map((b) => `${b.teacher_id}:${b.start_min}`));
+  const total = ((day.end_min - day.start_min) / 10) * teachers.length;
+  const now = minutesNow(day);
 
   const cell = (teacher, start) => {
     const key = `${teacher.id}:${start}`;
@@ -118,40 +190,52 @@ function planView() {
     if (a && a.start_min !== start) return null; // covered by the row above
     if (a) {
       return h('td', { rowspan: a.slots }, h('button', { class: `cell booked ${a.subject}`, onclick: () => details(a) },
-        h('b', {}, a.child_name), `${a.parent_name}${a.subject === 'both' ? '' : `, ${SUBJECTS[a.subject]}`}`, checkPill(a)));
+        h('b', {}, a.child_name), `${a.parent_name}${a.subject === 'both' ? '' : `, ${SUBJECTS[a.subject]}`}`,
+        planTeacher && h('div', {}, [a.phone, classesOf(a), a.notes].filter(Boolean).join(' · ')), checkPill(a)));
     }
     const isBlocked = blocked.has(key);
     return h('td', {}, h('button', {
       class: `cell ${isBlocked ? 'blocked' : 'free'}`,
       title: isBlocked ? 'Open this slot again' : 'Block this slot, for example for a break',
       'aria-label': `${teacher.name}, ${time(start)}, ${isBlocked ? 'blocked. Open again' : 'free. Block'}`,
-      onclick: () => change('POST', 'blocks', { dayId, teacherId: teacher.id, start, blocked: !isBlocked }),
-    }, isBlocked ? 'Blocked' : 'Free'));
+      onclick: () => block(teacher, start, !isBlocked),
+    }, h('span', {}, isBlocked ? 'Blocked' : 'Block this time')));
   };
   const rows = [];
   for (let start = day.start_min; start < day.end_min; start += 10) {
-    rows.push(h('tr', {}, h('th', { scope: 'row' }, time(start)), data.teachers.map((teacher) => cell(teacher, start))));
+    rows.push(h('tr', { class: start % 60 === 0 && 'hour' }, h('th', { scope: 'row', class: now >= start && now < start + 10 && 'now' }, time(start)), teachers.map((teacher) => cell(teacher, start))));
   }
-  const stat = (label, value) => h('div', { class: 'stat' }, h('strong', {}, value), h('span', { class: 'small muted' }, label));
+  const stat = (label, value) => h('div', { class: 'stat' }, h('span', { class: 'small muted' }, label), h('strong', {}, value));
+  const children = data.families.flatMap((f) => f.children);
   return [
     h('div', { class: 'head' },
-      h('div', {}, h('h1', {}, 'Day plan'), h('p', { class: 'muted' }, date(day.day))),
+      h('div', {}, h('h1', {}, 'Day plan'), h('p', { class: 'muted' }, [date(day.day), planTeacher && teachers[0]?.name].filter(Boolean).join(', '))),
       h('button', { class: 'btn sm sec noprint', onclick: () => print() }, 'Print')),
-    data.days.length > 1 && h('div', { class: 'chips noprint' }, data.days.map((d) =>
-      h('button', { class: 'chip', 'aria-pressed': String(d.id === dayId), onclick: () => { dayId = d.id; render(); } }, date(d.day, 'short')))),
+    tasks(),
+    h('div', { class: 'planbar noprint' },
+      h('div', { class: 'segments', role: 'group', 'aria-label': 'Day' }, data.days.map((d) =>
+        h('button', { class: 'chip', 'aria-pressed': String(d.id === dayId), onclick: () => { dayId = d.id; render(); } }, date(d.day, 'short')))),
+      select({ 'aria-label': 'Teacher', onchange: (event) => { planTeacher = event.target.value; render(); } },
+        [['', 'All teachers'], ...data.teachers.map((t) => [t.id, t.name])], planTeacher)),
     h('div', { class: 'stats noprint' },
-      stat('Children', new Set(appointments.map((a) => a.booking_id)).size),
-      stat('Consultations', appointments.length),
-      stat('Slots still free', total - at.size - blocked.size),
-      stat('First and last', appointments.length
+      stat('Children booked, all days', `${children.filter((s) => s.booked).length} of ${children.length}`),
+      stat('Visits this day', appointments.length),
+      stat('Free times this day', total - at.size - blocked.size),
+      stat('First and last visit', appointments.length
         ? `${time(appointments[0].start_min)}–${time(Math.max(...appointments.map((a) => a.start_min + a.slots * 10)))}`
         : 'None yet')),
     h('div', { class: 'key noprint' }, h('span', {}, h('i', { class: 'both' }), 'Both subjects together'), h('span', {}, h('i'), 'One subject'),
-      h('span', {}, h('i', { class: 'blocked' }), 'Blocked'), h('span', {}, 'Click a booking for details, or a free slot to block it.')),
-    h('div', { class: 'tablebox' }, h('table', { class: 'plan' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), data.teachers.map((t) => h('th', { scope: 'col' }, t.name, h('small', {}, t.room))))),
+      h('span', {}, h('i', { class: 'blocked' }), 'Blocked'), h('span', {}, 'Press a booking for details, or an empty time to block it for a break.')),
+    h('div', { class: 'tablebox planbox' }, h('table', { class: 'plan' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), teachers.map((t) => h('th', { scope: 'col' }, t.name, t.room ? h('small', {}, t.room) : h('small', { class: 'noprint' }, 'No room set'))))),
       h('tbody', {}, rows))),
   ];
+}
+
+function block(teacher, start, blocked) {
+  const body = { dayId, teacherId: teacher.id, start };
+  change('POST', 'blocks', { ...body, blocked }, `${time(start)} with ${teacher.name} is ${blocked ? 'blocked' : 'open again'}.`,
+    { label: 'Undo', run: () => change('POST', 'blocks', { ...body, blocked: !blocked }) });
 }
 
 // ---------------------------------------------------------------- All bookings
@@ -160,7 +244,7 @@ function filtered() {
   const words = filter.search.toLowerCase().split(/\s+/).filter(Boolean);
   return data.appointments.filter((a) => {
     const text = [a.child_name, a.parent_name, a.phone, a.phone.replace(/\s/g, ''), a.is_class, a.i2a_class].join(' ').toLowerCase();
-    return (!filter.day || a.day_id === Number(filter.day)) && (!filter.teacher || a.teacher_id === Number(filter.teacher)) && words.every((w) => text.includes(w));
+    return (!filter.check || a.outdated || a.email_failed) && (!filter.day || a.day_id === Number(filter.day)) && (!filter.teacher || a.teacher_id === Number(filter.teacher)) && words.every((w) => text.includes(w));
   });
 }
 
@@ -180,35 +264,45 @@ const download = () =>
       a.child_name, a.is_class ?? '', a.i2a_class ?? '', a.parent_name, a.phone, a.notes]),
   ]);
 
-function bookingRows() {
-  const list = filtered();
-  if (!list.length) return [h('tr', {}, h('td', { colspan: 7, class: 'muted' }, 'No bookings match.'))];
+function bookingRows(list) {
+  if (!list.length) return [h('tr', {}, h('td', { colspan: 7, class: 'muted' }, data.appointments.length ? 'No bookings match. Try clearing the search.' : 'No bookings yet. They will show here as soon as parents book.'))];
   return list.map((a) => h('tr', {},
     h('td', { class: 'nowrap' }, h('strong', {}, range(a.start_min, a.slots)), h('div', { class: 'small muted' }, date(a.day, 'short'))),
-    h('td', { class: 'nowrap' }, a.teacher_name, h('div', { class: 'small muted' }, a.room)),
-    h('td', {}, SUBJECTS[a.subject]),
-    h('td', {}, a.child_name, ' ', checkPill(a), h('div', { class: 'small muted' }, classesOf(a))),
-    h('td', {}, a.parent_name, h('div', { class: 'small muted' }, a.phone)),
-    h('td', { class: 'small' }, a.notes),
-    h('td', { class: 'noprint' }, h('button', { class: 'btn sm sec', onclick: () => details(a) }, 'Open'))));
+    h('td', { 'data-label': 'Child' }, h('strong', {}, a.child_name), ' ', checkPill(a), h('div', { class: 'small muted' }, classesOf(a))),
+    h('td', { 'data-label': 'Teacher' }, a.teacher_name, h('div', { class: 'small muted' }, a.room)),
+    h('td', { 'data-label': 'Subject' }, SUBJECTS[a.subject]),
+    h('td', { 'data-label': 'Booked by' }, a.parent_name, h('div', { class: 'small muted nowrap' }, a.phone)),
+    h('td', { class: 'small', 'data-label': 'Note' }, a.notes),
+    h('td', { class: 'noprint' }, h('button', { class: 'btn sm sec', 'aria-label': `Details of ${a.child_name}’s visit`, onclick: () => details(a) }, 'Details'))));
 }
 
 function bookingsView() {
-  const body = h('tbody', {}, bookingRows());
+  const body = h('tbody');
+  const count = h('p', { class: 'muted', 'aria-live': 'polite' });
+  const fill = () => {
+    const list = filtered();
+    body.replaceChildren(...bookingRows(list));
+    count.textContent = list.length === data.appointments.length ? plural(list.length, 'visit') : `Showing ${list.length} of ${plural(data.appointments.length, 'visit')}`;
+  };
   const update = (name) => (event) => {
     filter[name] = event.target.value;
-    body.replaceChildren(...bookingRows());
+    fill();
   };
+  fill();
   return [
-    h('div', { class: 'head' }, h('h1', {}, 'All bookings'), h('div', { class: 'actions noprint' },
+    h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'All bookings'), count), h('div', { class: 'actions noprint' },
       h('button', { class: 'btn sm sec', onclick: () => print() }, 'Print'),
       h('button', { class: 'btn sm sec', onclick: download }, 'Download for Excel'))),
     h('div', { class: 'filters noprint' },
       h('label', { class: 'field' }, 'Search', h('input', { type: 'search', placeholder: 'Child, parent, phone or class', value: filter.search, oninput: update('search') })),
       h('label', { class: 'field' }, 'Day', select({ onchange: update('day') }, [['', 'All days'], ...data.days.map((d) => [d.id, date(d.day, 'short')])], filter.day)),
       h('label', { class: 'field' }, 'Teacher', select({ onchange: update('teacher') }, [['', 'All teachers'], ...data.teachers.map((t) => [t.id, t.name])], filter.teacher))),
-    h('div', { class: 'tablebox' }, h('table', {},
-      h('thead', {}, h('tr', {}, ['Time', 'Teacher', 'Subject', 'Child', 'Booked by', 'Note'].map((t) => h('th', { scope: 'col' }, t)), h('th', { class: 'noprint' }))), body)),
+    // Only when some need it, or while that filter is on, so it can always be turned off.
+    (filter.check || data.appointments.some((a) => a.outdated || a.email_failed)) && h('div', { class: 'chips noprint' },
+      [['', 'All'], ['1', 'Needs checking']].map(([value, label]) =>
+        h('button', { class: 'chip', 'aria-pressed': String(filter.check === value), onclick: () => { filter.check = value; render(); } }, label))),
+    h('div', { class: 'tablebox' }, h('table', { class: 'cards' },
+      h('thead', {}, h('tr', {}, ['Time', 'Child', 'Teacher', 'Subject', 'Booked by', 'Note'].map((t) => h('th', { scope: 'col' }, t)), h('th', { class: 'noprint' }))), body)),
   ];
 }
 
@@ -218,12 +312,19 @@ const childName = (s) => `${s.first_name} ${s.last_name}`.trim();
 const waiting = (family) => family.children.filter((s) => !s.booked).length;
 const mobileOf = (k) => k.mobile || k.mobile2;
 
+const STATUSES = {
+  '': ['All', () => true],
+  waiting: ['Not booked', (f) => waiting(f) > 0],
+  booked: ['Booked', (f) => waiting(f) === 0],
+  notemailed: ['Not emailed', (f) => f.contacts.some((k) => k.email && !k.invited_at)],
+  noemail: ['No email address', (f) => !f.contacts.some((k) => k.email)],
+};
+
 function shownFamilies() {
   const words = familyFilter.search.toLowerCase().split(/\s+/).filter(Boolean);
   return data.families.filter((f) => {
     const text = [...f.children.map(childName), ...f.contacts.flatMap((k) => [k.name, k.mobile, k.mobile.replace(' ', ''), k.email])].join(' ').toLowerCase();
-    const status = { '': true, waiting: waiting(f) > 0, booked: waiting(f) === 0, noemail: !f.contacts.some((k) => k.email), notemailed: f.contacts.some((k) => k.email && !k.invited_at) }[familyFilter.status];
-    return status && words.every((w) => text.includes(w));
+    return STATUSES[familyFilter.status][1](f) && words.every((w) => text.includes(w));
   });
 }
 
@@ -234,40 +335,44 @@ function invite(family, contact) {
     class: 'btn sm sec',
     'aria-label': `Email the booking link to ${contact.name}`,
     onclick: async () => {
-      if (sent && !confirm(`${contact.name} has already been emailed. Send the link again?`)) return;
+      if (sent && !(await ask('Send the link again?', `${contact.name} has already been emailed.`, 'Send again'))) return;
       button.disabled = true; // the mail server can take several seconds
       button.textContent = 'Sending…';
       try {
         await api('POST', 'admin/invite', { familyId: family.id, email: contact.email });
         // Another parent in the family can share the address.
         for (const k of data.families.flatMap((f) => f.contacts)) if (k.email.toLowerCase() === contact.email.toLowerCase()) k.invited_at = Date.now();
+        toast(`The link is emailed to ${contact.name}.`);
       } catch (error) {
         if (error.status === 401) return signIn(error.message);
-        alert(`The email to ${contact.name} was not sent. ${error.message}`);
+        toast(`The email to ${contact.name} was not sent. ${error.message}`, false);
       }
       box.replaceWith(invite(family, contact));
     },
   }, sent ? 'Email again' : 'Email link');
-  const box = h('span', { class: 'actions' }, button,
-    sent && h('span', { class: 'pill done' }, `Emailed ${new Date(sent).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Europe/London' })}`));
+  const box = h('span', { class: 'actions' },
+    sent && h('span', { class: 'pill done' }, `Emailed ${new Date(sent).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Europe/London' })}`), button);
   return box;
 }
 
 function familyRows() {
   const list = shownFamilies();
-  if (!list.length) return [h('tr', {}, h('td', { colspan: 3, class: 'muted' }, data.families.length ? 'No families match.' : 'No families yet. Import your student list to begin.'))];
+  if (!list.length) return [h('tr', {}, h('td', { colspan: 3, class: 'muted' }, data.families.length ? 'No families match. Try another search or show all.' : 'No families yet. Import your student list to begin.'))];
   return list.map((f) => h('tr', {},
-    h('td', {}, f.children.map((s) => h('div', {}, childName(s), ' ', h('span', { class: `pill ${s.booked ? 'done' : 'todo'}` }, s.booked ? 'Booked' : 'Not booked')))),
-    h('td', {}, f.contacts.map((k) => h('div', { class: 'editor' }, h('span', {}, `${k.name} `, h('span', { class: 'small muted' }, [mobileOf(k) || 'No mobile', k.email || 'No email'].join(', '))), k.email && invite(f, k)))),
-    h('td', {}, h('button', { class: 'btn sm sec', onclick: () => editFamily(f) }, 'Edit'))));
+    h('td', {}, f.children.map((s) => h('div', { class: 'kid' }, h('strong', {}, childName(s)), h('span', { class: `pill ${s.booked ? 'done' : 'todo'}` }, s.booked ? 'Booked' : 'Not booked')))),
+    h('td', { 'data-label': 'Parents' }, f.contacts.map((k) => h('div', { class: 'contact' },
+      h('div', {}, k.name, h('div', { class: 'small muted' }, [mobileOf(k) || 'No mobile', k.email || 'No email'].join(' · '))), k.email && invite(f, k)))),
+    h('td', {}, h('button', { class: 'btn sm sec', 'aria-label': `Edit ${f.children.map(childName).join(' and ')}`, onclick: () => editFamily(f) }, 'Edit'))));
 }
 
 function familiesView() {
   const body = h('tbody', {}, familyRows());
-  const update = (name) => (event) => {
-    familyFilter[name] = event.target.value;
+  const update = (event) => {
+    familyFilter.search = event.target.value;
     body.replaceChildren(...familyRows());
   };
+  const statuses = Object.entries(STATUSES).map(([key, [label, test]]) => [key, label, data.families.filter(test).length])
+    .filter(([key, , count]) => !key || count || key === familyFilter.status);
   const file = h('input', {
     type: 'file', accept: '.csv,text/csv', hidden: true,
     onchange: () => { checkList(file.files[0]); file.value = ''; },
@@ -275,22 +380,26 @@ function familiesView() {
   const children = data.families.flatMap((f) => f.children);
   return [
     h('div', { class: 'head' },
-      h('div', {}, h('h1', {}, 'Families'), h('p', { class: 'muted' }, `${data.families.length} families, ${children.length} children, ${children.filter((s) => !s.booked).length} not booked yet`)),
+      h('div', {}, h('h1', {}, 'Families'), h('p', { class: 'muted' }, `${plural(data.families.length, 'family', 'families')}, ${children.filter((s) => s.booked).length} of ${children.length} children booked`)),
       h('div', { class: 'actions' }, file,
-        h('button', { class: 'btn sm', onclick: () => file.click() }, 'Import student list'),
+        h('button', { class: `btn sm ${children.length ? 'sec' : ''}`, onclick: () => file.click() }, 'Import student list'),
         h('button', { class: 'btn sm sec', onclick: () => editFamily() }, 'Add a family'),
         h('button', {
           class: 'btn sm sec',
           onclick: () => saveCsv('parents.csv', [['Children', 'Parent', 'Mobile', 'Email'],
             ...shownFamilies().flatMap((f) => f.contacts.map((k) => [f.children.map(childName).join(', '), k.name, mobileOf(k), k.email]))]),
         }, 'Download list'))),
-    h('p', { class: 'note' }, 'All parents use the same link: ', h('strong', {}, location.origin), '. They enter an email address listed here, are emailed a code, and see only their own children.'),
-    data.failedEmails > 0 && h('p', { class: 'err', role: 'alert' }, `${data.failedEmails} sign-in ${data.failedEmails === 1 ? 'email' : 'emails'} could not be sent in the last day. Send a test email in Setup to see why.`),
-    h('div', { class: 'filters' },
-      h('label', { class: 'field' }, 'Search', h('input', { type: 'search', placeholder: 'Child, parent, phone or email', value: familyFilter.search, oninput: update('search') })),
-      h('label', { class: 'field' }, 'Show', select({ onchange: update('status') },
-        [['', 'All families'], ['waiting', 'Not booked yet'], ['booked', 'Fully booked'], ['notemailed', 'Not emailed yet'], ['noemail', 'No email address']], familyFilter.status))),
-    h('div', { class: 'tablebox' }, h('table', {},
+    h('div', { class: 'note share' },
+      h('p', {}, 'Every parent uses the same link: ', h('strong', {}, location.origin), '. They sign in with an email address listed here.'),
+      h('button', {
+        class: 'btn sm sec',
+        onclick: () => navigator.clipboard.writeText(location.origin).then(() => toast('The link is copied.'), () => toast(`Please copy the link by hand: ${location.origin}`, false)),
+      }, 'Copy link')),
+    data.failedEmails > 0 && h('p', { class: 'err', role: 'alert' }, `${plural(data.failedEmails, 'sign-in email')} could not be sent in the last day. Send a test email in Setup to see why.`),
+    h('label', { class: 'field' }, 'Search', h('input', { type: 'search', placeholder: 'Child, parent, phone or email', value: familyFilter.search, oninput: update })),
+    h('div', { class: 'chips', role: 'group', 'aria-label': 'Show' }, statuses.map(([key, label, count]) =>
+      h('button', { class: 'chip', 'aria-pressed': String(key === familyFilter.status), onclick: () => { familyFilter.status = key; render(); } }, `${label} (${count})`))),
+    h('div', { class: 'tablebox' }, h('table', { class: 'cards families' },
       h('thead', {}, h('tr', {}, ['Children', 'Parents', ''].map((t) => h('th', { scope: 'col' }, t)))), body)),
   ];
 }
@@ -310,13 +419,13 @@ async function checkList(file) {
     found = await api('POST', 'admin/import', { csv });
   } catch (error) {
     if (error.status === 401) return signIn(error.message);
-    return alert(error.message);
+    return toast(error.message, false);
   }
   const noTeacher = found.classes.filter((c) => !c.teacher).map((c) => c.name);
   const booked = found.leaving.filter((s) => s.booked).map((s) => s.name);
   dialog.className = 'wide';
   dialog.replaceChildren(h('div', { class: 'stack' },
-    h('h2', {}, 'Check before importing'),
+    titled('Check before importing'),
     h('p', {}, `${found.children} children in ${found.families} families and ${found.classes.length} classes. Nothing has changed yet.`),
     noTeacher.length ? h('p', { class: 'note' }, `No teacher in the file for ${noTeacher.join(', ')}. Set one in Setup if they have none.`) : null,
     found.leaving.length ? h('p', { class: 'note' }, `Not in this file, so they will be taken off the list: ${found.leaving.map((s) => s.name).join(', ')}.${booked.length ? ` Still booked: ${booked.join(', ')}.` : ''}`) : null,
@@ -332,9 +441,10 @@ function editFamily(family) {
     const row = h('div', { class: 'person' }, fields, removable && h('button', { type: 'button', class: 'btn sm danger', onclick: () => row.remove() }, 'Remove'));
     return row;
   };
-  const box = (label, name, value, props = {}) => h('input', { placeholder: label, 'aria-label': label, name, value: value ?? '', maxlength: 80, ...props });
-  const classBox = (subject, name, value) => select({ name, 'aria-label': `${SUBJECTS[subject]} class` },
-    [['', `No ${SUBJECTS[subject]} class`], ...data.classes.filter((c) => c.subject === subject).map((c) => [c.id, c.name])], value);
+  const box = (label, name, value, props = {}) =>
+    h('label', { class: 'field' }, label, h('input', { name, value: value ?? '', maxlength: 80, ...props }));
+  const classBox = (subject, name, value) => h('label', { class: 'field' }, `${SUBJECTS[subject]} class`, select({ name },
+    [['', 'None'], ...data.classes.filter((c) => c.subject === subject).map((c) => [c.id, c.name])], value));
   const parentLine = (k) => line([box('Name', 'name', k?.name, { required: true }), box('Mobile', 'mobile', k?.mobile, { type: 'tel' }),
     box('Second mobile', 'mobile2', k?.mobile2, { type: 'tel' }), box('Email', 'email', k?.email, { type: 'email', maxlength: 120 })], true);
   const childLine = (s) => {
@@ -358,113 +468,229 @@ function editFamily(family) {
       change('POST', 'families', { id: family?.id, contacts: read(parents), children: read(children) }, 'Family saved.');
     },
   },
-    h('h2', {}, family ? 'Edit family' : 'Add a family'),
+    titled(family ? 'Edit family' : 'Add a family'),
     h('p', { class: 'small muted' }, 'The next student list import replaces these details for children with a school ID, so update the spreadsheet too.'),
     h('h3', {}, 'Parents'), parents,
     h('div', {}, h('button', { type: 'button', class: 'btn sm sec', onclick: () => parents.append(parentLine()) }, 'Add a parent')),
     h('h3', {}, 'Children'), children,
     h('div', {}, h('button', { type: 'button', class: 'btn sm sec', onclick: () => children.append(childLine()) }, 'Add a child')),
-    h('div', { class: 'actions' }, h('button', { class: 'btn sm' }, 'Save'), h('button', { type: 'button', class: 'btn sm sec', onclick: () => dialog.close() }, 'Close'))));
+    h('div', { class: 'actions' }, h('button', { class: 'btn sm' }, 'Save family'), h('button', { type: 'button', class: 'btn sm sec', onclick: () => dialog.close() }, 'Cancel'))));
   dialog.showModal();
 }
 
 // ---------------------------------------------------------------- Setup
 
-/** One editable line. Without an item it is the line for adding a new one. */
-function editor(resource, item, name, fields, read) {
-  return h('form', {
-    class: 'editor',
+const TABS = { booking: 'Booking', days: 'Days', teachers: 'Teachers', classes: 'Classes', email: 'Test email' };
+
+const field = (label, input) => h('label', { class: 'field' }, h('span', {}, label), input);
+const named = (label, input) => { input.setAttribute('aria-label', label); return field(label, input); };
+
+const LISTS = {
+  teachers: {
+    noun: 'teacher', key: 'name', heads: ['Name', 'Room', 'Email'], wide: true,
+    line(item) {
+      const name = h('input', { required: true, maxlength: 80, value: item?.name ?? '' });
+      const room = h('input', { maxlength: 60, value: item?.room ?? '' });
+      const email = h('input', { type: 'email', maxlength: 120, value: item?.email ?? '' });
+      return { inputs: [name, room, email], read: () => ({ name: name.value.trim(), room: room.value.trim(), email: email.value.trim() }) };
+    },
+  },
+  classes: {
+    noun: 'class', key: 'name', heads: ['Class', 'Teacher'],
+    line(item, subject) {
+      const name = h('input', { required: true, maxlength: 60, value: item?.name ?? '' });
+      const teacher = select({}, [['', 'No teacher yet'], ...data.teachers.map((t) => [t.id, t.name])], item?.teacher_id);
+      return { inputs: [name, teacher], read: () => ({ subject, name: name.value.trim(), teacherId: teacher.value ? Number(teacher.value) : null }) };
+    },
+  },
+  days: {
+    noun: 'day', key: 'day', heads: ['Date', 'Start', 'Finish'],
+    line(item) {
+      const day = h('input', { type: 'date', required: true, value: item?.day ?? '' });
+      const start = h('input', { type: 'time', step: 600, required: true, value: item ? time(item.start_min) : '' });
+      const end = h('input', { type: 'time', step: 600, required: true, value: item ? time(item.end_min) : '' });
+      return { inputs: [day, start, end], read: () => ({ day: day.value, start: minutesOf(start.value), end: minutesOf(end.value) }) };
+    },
+  },
+};
+
+/** A list that is edited in place, with one button that saves every line that changed. */
+function listEditor(resource, subject) {
+  const { noun, key, heads, wide, line } = LISTS[resource];
+  const items = () => data[resource].filter((item) => !subject || item.subject === subject);
+  const rows = new Set();
+  const list = h('div', { class: 'lines' });
+  const status = h('span', { class: 'small muted', 'aria-live': 'polite' });
+  const save = h('button', { class: 'btn sm' }, 'Save changes');
+  const bar = h('div', { class: 'savebar' });
+  const changed = () => [...rows].filter((row) => !row.id || row.saved !== JSON.stringify(row.read()));
+  const mark = () => {
+    const waiting = changed();
+    for (const row of rows) row.element.classList.toggle('changed', waiting.includes(row));
+    save.hidden = !waiting.length;
+    bar.classList.toggle('waiting', waiting.length > 0);
+    status.textContent = waiting.length ? `${plural(waiting.length, 'line')} not saved yet` : '';
+  };
+
+  const add = (item) => {
+    const { inputs, read } = line(item, subject);
+    const row = { id: item?.id, read, saved: JSON.stringify(read()) };
+    const drop = () => { rows.delete(row); row.element.remove(); mark(); };
+    row.element = h('div', { class: `line ${wide ? 'wideend' : ''}`, style: `--fields:${heads.length}`, oninput: mark },
+      inputs.map((input, i) => named(heads[i], input)),
+      h('button', {
+        type: 'button', class: 'link quiet', 'aria-label': `Remove ${item?.[key] ?? `this new ${noun}`}`,
+        onclick: async () => {
+          if (!row.id) return drop();
+          const past = resource === 'days' ? ' If the day has passed, its bookings are cleared too.' : '';
+          if (!(await ask(`Remove this ${noun}?`, `It is removed straight away.${past}`, 'Yes, remove'))) return;
+          try {
+            await api('DELETE', `admin/${resource}/${row.id}`);
+            drop(); // the rest of the page stays, so other changes are not lost
+            toast(`The ${noun} is removed.`);
+            await load();
+          } catch (error) {
+            if (error.status === 401) return signIn(error.message);
+            toast(error.message, false);
+          }
+        },
+      }, 'Remove'));
+    rows.add(row);
+    list.append(row.element);
+    return inputs[0];
+  };
+
+  items().forEach(add);
+  bar.append(h('button', { type: 'button', class: 'btn sm sec', onclick: () => { add().focus(); mark(); } }, `Add a ${noun}`), save, status);
+  mark();
+  const form = h('form', {
+    class: 'stack',
+    onsubmit: async (event) => {
+      event.preventDefault();
+      if (save.disabled) return;
+      save.disabled = true;
+      save.textContent = 'Saving…';
+      let failed = 0;
+      let count = 0;
+      for (const row of changed()) {
+        row.element.querySelector('.err')?.remove();
+        const values = row.read();
+        try {
+          await api('POST', `admin/${resource}`, { ...values, id: row.id });
+          row.saved = JSON.stringify(values);
+          row.fresh = !row.id && values[key];
+          count++;
+        } catch (error) {
+          if (error.status === 401) return signIn(error.message);
+          failed++;
+          row.element.append(h('p', { class: 'err', role: 'alert' }, error.message));
+        }
+      }
+      await load().catch(() => {});
+      // A line just added needs its id, so that saving it again changes it rather than adding another.
+      for (const row of rows) if (row.fresh) row.id = items().find((item) => item[key] === row.fresh)?.id;
+      save.disabled = false;
+      save.textContent = 'Save changes';
+      mark();
+      if (failed) list.querySelector('.err').scrollIntoView({ block: 'center' });
+      else if (count) toast('Your changes are saved.');
+    },
+  }, items().length ? h('div', { class: `line heads ${wide ? 'wideend' : ''}`, style: `--fields:${heads.length}`, 'aria-hidden': 'true' }, heads.map((t) => h('span', {}, t)), h('span')) : null,
+    list, bar);
+  return { form, changed: () => changed().length > 0 };
+}
+
+const card = (heading, hint, ...content) =>
+  h('section', { class: 'card' }, h('div', {}, h('h2', {}, heading), hint && h('p', { class: 'small muted' }, hint)), content);
+
+function options(legend, name, choices, value) {
+  return h('fieldset', { class: 'options' }, h('legend', {}, legend), choices.map(([key, label]) =>
+    h('label', { class: 'option' }, h('input', { type: 'radio', name, value: key, checked: key === value }), label)));
+}
+
+function bookingSettings() {
+  const { settings } = data;
+  const save = h('button', { class: 'btn sm' }, 'Save changes');
+  const read = () => {
+    const values = new FormData(form);
+    return { title: values.get('title').trim(), open: values.get('open') === '1', combinedSlots: Number(values.get('combined')) };
+  };
+  const form = h('form', {
+    class: 'stack',
+    oninput: () => { save.disabled = !changed(); },
     onsubmit: (event) => {
       event.preventDefault();
-      change('POST', resource, { ...read(), id: item?.id }, item ? `${name} saved.` : `${name} added.`);
+      change('POST', 'settings', read(), 'Your changes are saved.');
     },
-  }, fields,
-    h('button', { class: `btn sm ${item ? 'sec' : ''}` }, item ? 'Save' : 'Add'),
-    item && h('button', {
-      type: 'button',
-      class: 'btn sm danger',
-      onclick: () => confirm(`Remove this ${name.toLowerCase()}?`) && change('DELETE', `${resource}/${item.id}`, undefined, `${name} removed.`),
-    }, 'Remove'));
+  },
+    options('Can parents book?', 'open', [['1', 'Open: parents can book'], ['0', 'Closed']], String(settings.booking_open)),
+    options('Visit length when one teacher takes both subjects', 'combined', [['1', '10 minutes'], ['2', '20 minutes']], String(settings.combined_slots)),
+    h('p', { class: 'small muted' }, 'Bookings already made keep their length.'),
+    h('label', { class: 'field' }, 'Title parents see', h('input', { name: 'title', required: true, maxlength: 80, value: settings.title })),
+    h('div', {}, save));
+  const before = JSON.stringify(read());
+  const changed = () => JSON.stringify(read()) !== before;
+  save.disabled = true;
+  return { form, changed };
 }
 
-function teacherEditor(teacher) {
-  const name = h('input', { required: true, maxlength: 80, placeholder: 'Teacher’s name', 'aria-label': 'Teacher’s name', value: teacher?.name ?? '' });
-  const room = h('input', { maxlength: 60, placeholder: 'Room', 'aria-label': 'Room', value: teacher?.room ?? '' });
-  const email = h('input', { type: 'email', maxlength: 120, placeholder: 'Email', 'aria-label': 'Email', value: teacher?.email ?? '' });
-  return editor('teachers', teacher, 'Teacher', [name, room, email], () => ({ name: name.value, room: room.value, email: email.value }));
-}
-
-function classEditor(subject, item) {
-  const name = h('input', { required: true, maxlength: 60, placeholder: 'Class name', 'aria-label': 'Class name', value: item?.name ?? '' });
-  const teacher = select({ 'aria-label': 'Teacher' }, [['', 'No teacher yet'], ...data.teachers.map((t) => [t.id, t.name])], item?.teacher_id);
-  return editor('classes', item, 'Class', [name, teacher], () => ({ subject, name: name.value, teacherId: teacher.value ? Number(teacher.value) : null }));
-}
-
-function dayEditor(item) {
-  const day = h('input', { type: 'date', required: true, 'aria-label': 'Date', value: item?.day ?? '' });
-  const start = h('input', { type: 'time', step: 600, required: true, 'aria-label': 'Start', value: item ? time(item.start_min) : '' });
-  const end = h('input', { type: 'time', step: 600, required: true, 'aria-label': 'Finish', value: item ? time(item.end_min) : '' });
-  return editor('days', item, 'Day', [day, start, end], () => ({ day: day.value, start: minutesOf(start.value), end: minutesOf(end.value) }));
+function emailTest() {
+  const to = h('input', { type: 'email', required: true, maxlength: 120, placeholder: 'you@example.com' });
+  const send = h('button', { class: 'btn sm' }, 'Send a test email');
+  return h('form', {
+    class: 'stack',
+    onsubmit: async (event) => {
+      event.preventDefault();
+      send.disabled = true; // the mail server can take several seconds
+      send.textContent = 'Sending…';
+      try {
+        await api('POST', 'admin/test-email', { email: to.value });
+        toast(`The mail server accepted the test email to ${to.value}. Now check that it arrives.`);
+      } catch (error) {
+        if (error.status === 401) return signIn(error.message);
+        toast(error.message, false);
+      }
+      send.disabled = false;
+      send.textContent = 'Send a test email';
+    },
+  }, h('label', { class: 'field' }, 'Your email address', to), h('div', {}, send));
 }
 
 function setupView() {
-  const { settings } = data;
-  const title = h('input', { required: true, maxlength: 80, value: settings.title });
-  const open = select({}, [['1', 'Open: parents can book'], ['0', 'Closed']], String(settings.booking_open));
-  const combined = select({}, [['2', '20 minutes (two slots together)'], ['1', '10 minutes (one slot)']], String(settings.combined_slots));
-  const card = (heading, hint, ...content) => h('section', { class: 'card' }, h('div', {}, h('h2', {}, heading), h('p', { class: 'small muted' }, hint)), content);
-  const classes = (subject) => [...data.classes.filter((c) => c.subject === subject).map((c) => classEditor(subject, c)), classEditor(subject)];
-  const testTo = h('input', { type: 'email', required: true, maxlength: 120, placeholder: 'you@example.com' });
+  const editors = [];
+  const editor = (made) => { editors.push(made); return made.form; };
+  const page = {
+    booking: () => card('Booking', '', editor(bookingSettings())),
+    days: () => card('Consultation days', 'Times are split into 10-minute slots. Removing a day that has passed clears its bookings.', editor(listEditor('days'))),
+    teachers: () => card('Teachers', 'Parents who have booked see the room. Teachers with an email address are emailed when a visit is booked or cancelled.', editor(listEditor('teachers'))),
+    classes: () => ['is', 'i2a'].map((subject) => card(`${SUBJECTS[subject]} classes`, 'A new teacher applies to new bookings only.', editor(listEditor('classes', subject)))),
+    email: () => card('Send a test email', 'Check that the portal can email parents. It should arrive within a few minutes, so look in your junk folder too.', emailTest()),
+  }[setupTab]();
+  unsaved = () => editors.some((e) => e.changed());
   return [
     h('h1', {}, 'Setup'),
-    h('div', { class: 'setup' },
-      card('Booking', 'The link to send parents is in Families.',
-        h('form', {
-          class: 'stack',
-          onsubmit: (event) => {
-            event.preventDefault();
-            change('POST', 'settings', { title: title.value, open: open.value === '1', combinedSlots: Number(combined.value) }, 'Settings saved.');
-          },
-        },
-          h('label', { class: 'field' }, 'Title parents see', title),
-          h('label', { class: 'field' }, 'Booking', open),
-          h('label', { class: 'field' }, 'Visit length when one teacher takes both subjects', combined, h('small', {}, 'Bookings already made keep their length.')),
-          h('button', { class: 'btn sm' }, 'Save settings'))),
-      card('Email', 'Send yourself a test to check that the portal can email parents. It should arrive within a few minutes, so check your junk folder too.',
-        h('form', {
-          class: 'stack',
-          onsubmit: async (event) => {
-            event.preventDefault();
-            const button = event.submitter;
-            button.disabled = true; // the mail server can take several seconds
-            await change('POST', 'test-email', { email: testTo.value }, `The mail server accepted the test email to ${testTo.value}. Now check that it arrives.`);
-            button.disabled = false;
-          },
-        }, h('label', { class: 'field' }, 'Your email address', testTo), h('button', { class: 'btn sm' }, 'Send a test email'))),
-      card('Consultation days', 'Date, start and finish. Times are split into 10-minute slots. Removing a day that has passed clears its bookings.', data.days.map((d) => dayEditor(d)), dayEditor()),
-      card('Teachers', 'The room is shown to parents who have booked. Teachers with an email address here are emailed when a visit with them is booked or cancelled.', data.teachers.map((t) => teacherEditor(t)), teacherEditor()),
-      card('Islamic Studies classes', 'A new teacher applies to new bookings only.', classes('is')),
-      card('Ilm to Amal classes', 'A new teacher applies to new bookings only.', classes('i2a'))),
+    h('div', { class: 'chips', role: 'group', 'aria-label': 'Setup pages' }, Object.entries(TABS).map(([key, label]) =>
+      h('button', { class: 'chip', 'aria-pressed': String(key === setupTab), onclick: () => openSetup(key) }, label))),
+    h('div', { class: 'setup' }, page),
   ];
 }
 
 // ---------------------------------------------------------------- Page
 
 function render() {
+  unsaved = () => false;
   const content = { plan: planView, bookings: bookingsView, families: familiesView, setup: setupView }[view]();
-  // Drawing the plan again would otherwise jump back to the first teacher.
-  const scrolled = app.querySelector('.tablebox')?.scrollLeft ?? 0;
+  // Drawing the plan again would otherwise jump back to the first teacher and the first time.
+  const { scrollLeft = 0, scrollTop = 0 } = app.querySelector('.planbox') ?? {};
   app.replaceChildren(h('div', { class: 'admin' },
     h('aside', { class: 'side' }, brand(), h('nav', { 'aria-label': 'Admin' },
-      Object.entries(VIEWS).map(([key, label]) => h('button', {
-        'aria-current': view === key && 'page', onclick: () => { view = key; message = null; render(); },
-      }, label)),
-      h('button', { onclick: async () => { await api('POST', 'admin/logout', {}).catch(() => {}); signIn(); } }, 'Log out'))),
-    h('main', { class: 'main' },
-      message && h('p', { class: `${message.ok ? 'ok' : 'err'} noprint`, role: message.ok ? 'status' : 'alert' }, message.text), content)));
-  const box = app.querySelector('.tablebox');
-  if (box) box.scrollLeft = scrolled;
+      Object.entries(VIEWS).map(([key, label]) => h('button', { 'aria-current': view === key && 'page', onclick: () => show(key) }, icon(key), label)),
+      h('button', { class: 'leave', onclick: async () => { await api('POST', 'admin/logout', {}).catch(() => {}); signIn(); } }, icon('logout'), 'Log out'))),
+    h('main', { class: 'main' }, content)));
+  app.querySelector('.planbox')?.scrollTo(scrollLeft, scrollTop);
 }
+
+addEventListener('beforeunload', (event) => { if (unsaved()) event.preventDefault(); });
 
 // The plan keeps itself current. Setup is left alone, so half-typed changes are never lost.
 setInterval(async () => {
