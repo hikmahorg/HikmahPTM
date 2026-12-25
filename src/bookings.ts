@@ -1,4 +1,6 @@
+import { waitUntil } from 'cloudflare:workers';
 import { batch, isDuplicate, q, run, sql } from './db';
+import { sendVisit, type VisitDetails } from './email';
 import { OWN_FAMILIES, type Parent } from './families';
 import { type Body, integer, text, UserError } from './input';
 
@@ -142,16 +144,45 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
     }
     throw error;
   }
+  waitUntil(visitsOf('b.child_id = ?', [childId]).all<VisitDetails>().then(({ results }) => tellTeachers('booked', results)).catch(console.error));
+}
+
+/** What a teacher needs to know about each visit in the chosen bookings. */
+const visitsOf = (which: string, params: (string | number)[]) =>
+  sql(
+    `SELECT a.id, a.subject, a.start_min, a.slots, d.day, t.name AS teacher, t.email, t.room,
+            s.first_name || ' ' || s.last_name AS child, i.name AS is_class, m.name AS i2a_class, b.parent_name AS parent, b.notes
+       FROM bookings b JOIN appointments a ON a.booking_id = b.id
+       JOIN days d ON d.id = a.day_id JOIN teachers t ON t.id = a.teacher_id JOIN children s ON s.id = b.child_id
+       LEFT JOIN classes i ON i.id = s.is_class_id LEFT JOIN classes m ON m.id = s.i2a_class_id
+      WHERE ${which}`,
+    params,
+  );
+
+/** Emails the teachers. This runs after the parent has their answer, so a slow or failed email never affects the booking. */
+async function tellTeachers(news: 'booked' | 'cancelled', visits: VisitDetails[]): Promise<void> {
+  await Promise.all(
+    visits
+      .filter((visit) => visit.email && visit.day >= today())
+      .map((visit) =>
+        sendVisit(news, visit).catch(async (error) => {
+          console.error(error);
+          await run('UPDATE appointments SET email_failed = 1 WHERE id = ?', [visit.id]);
+        }),
+      ),
+  );
 }
 
 /** Cancelling frees the slots straight away. */
 export async function cancelBooking(by: { bookingId: number } | { childId: number; parent: Parent }): Promise<void> {
-  const cancelled =
+  const [which, params]: [string, (string | number)[]] =
     'parent' in by
-      ? await run(`DELETE FROM bookings WHERE child_id = (SELECT id FROM children WHERE id = ?2 AND family_id IN ${OWN_FAMILIES})`, [
-          by.parent.email,
-          by.childId,
-        ])
-      : await run('DELETE FROM bookings WHERE id = ?', [by.bookingId]);
-  if (!cancelled) throw new UserError(404, 'This booking could not be found. It may already be cancelled.');
+      ? [`b.child_id = (SELECT id FROM children WHERE id = ?2 AND family_id IN ${OWN_FAMILIES})`, [by.parent.email, by.childId]]
+      : ['b.id = ?', [by.bookingId]];
+  const [visits, cancelled] = await batch<[VisitDetails, { id: number }]>([
+    visitsOf(which, params),
+    sql(`DELETE FROM bookings AS b WHERE ${which} RETURNING id`, params),
+  ]);
+  if (!cancelled.length) throw new UserError(404, 'This booking could not be found. It may already be cancelled.');
+  waitUntil(tellTeachers('cancelled', visits).catch(console.error));
 }

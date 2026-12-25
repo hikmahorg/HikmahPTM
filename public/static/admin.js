@@ -66,7 +66,10 @@ function signIn(error) {
 
 // ---------------------------------------------------------------- Day plan
 
-const checkPill = (a) => (a.outdated ? h('span', { class: 'pill bad', title: OUTDATED }, 'Check') : null);
+const checkPill = (a) => [
+  a.outdated ? h('span', { class: 'pill bad', title: OUTDATED }, 'Check') : null,
+  a.email_failed ? h('span', { class: 'pill bad', title: 'The email to this teacher could not be sent, so please tell them about this visit.' }, 'Teacher not emailed') : null,
+];
 
 function details(a) {
   dialog.className = '';
@@ -387,7 +390,8 @@ function editor(resource, item, name, fields, read) {
 function teacherEditor(teacher) {
   const name = h('input', { required: true, maxlength: 80, placeholder: 'Teacher’s name', 'aria-label': 'Teacher’s name', value: teacher?.name ?? '' });
   const room = h('input', { maxlength: 60, placeholder: 'Room', 'aria-label': 'Room', value: teacher?.room ?? '' });
-  return editor('teachers', teacher, 'Teacher', [name, room], () => ({ name: name.value, room: room.value }));
+  const email = h('input', { type: 'email', maxlength: 120, placeholder: 'Email', 'aria-label': 'Email', value: teacher?.email ?? '' });
+  return editor('teachers', teacher, 'Teacher', [name, room, email], () => ({ name: name.value, room: room.value, email: email.value }));
 }
 
 function classEditor(subject, item) {
@@ -438,7 +442,7 @@ function setupView() {
           },
         }, h('label', { class: 'field' }, 'Your email address', testTo), h('button', { class: 'btn sm' }, 'Send a test email'))),
       card('Consultation days', 'Date, start and finish. Times are split into 10-minute slots. Removing a day that has passed clears its bookings.', data.days.map((d) => dayEditor(d)), dayEditor()),
-      card('Teachers', 'The room is shown to parents who have booked.', data.teachers.map((t) => teacherEditor(t)), teacherEditor()),
+      card('Teachers', 'The room is shown to parents who have booked. Teachers with an email address here are emailed when a visit with them is booked or cancelled.', data.teachers.map((t) => teacherEditor(t)), teacherEditor()),
       card('Islamic Studies classes', 'A new teacher applies to new bookings only.', classes('is')),
       card('Ilm to Amal classes', 'A new teacher applies to new bookings only.', classes('i2a'))),
   ];

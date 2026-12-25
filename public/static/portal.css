@@ -38,6 +38,7 @@ form.card, .stack { display: flex; flex-direction: column; gap: 16px; }
 .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
 .editor { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .editor > input, .editor > select { flex: 1 1 96px; width: auto; min-width: 0; min-height: 42px; font-size: 14px; }
+.editor input[type='email'] { flex-basis: 100%; }
 .editor + .editor { border-top: 1px solid var(--line-soft); padding-top: 12px; }
 .editor .btn { flex: none; }
 .setup { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 20px; align-items: start; }

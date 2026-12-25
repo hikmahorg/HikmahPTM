@@ -23,6 +23,53 @@ export async function sendCode(to: string, code: string): Promise<void> {
   });
 }
 
+export interface VisitDetails {
+  id: number;
+  subject: 'is' | 'i2a' | 'both';
+  day: string;
+  start_min: number;
+  slots: number;
+  teacher: string;
+  email: string;
+  room: string;
+  child: string;
+  is_class: string | null;
+  i2a_class: string | null;
+  parent: string;
+  notes: string;
+}
+
+/** Tells a teacher that one of their visits was booked or cancelled. */
+export async function sendVisit(news: 'booked' | 'cancelled', visit: VisitDetails): Promise<void> {
+  const clock = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+  const day = new Date(`${visit.day}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+  const subjects = [
+    visit.subject !== 'i2a' && `Islamic Studies${visit.is_class ? ` (${visit.is_class})` : ''}`,
+    visit.subject !== 'is' && `Ilm to Amal${visit.i2a_class ? ` (${visit.i2a_class})` : ''}`,
+  ].filter(Boolean);
+  const intro = news === 'booked' ? 'A parent has booked a consultation with you.' : 'This consultation has been cancelled, so the time is free again.';
+  const rows = [
+    ['When', `${day}, ${clock(visit.start_min)} to ${clock(visit.start_min + visit.slots * 10)}`],
+    ['Child', visit.child.trim()],
+    ['Subject', subjects.join(' and ')],
+    ['Parent', visit.parent],
+    ['Room', visit.room],
+    ['Note', visit.notes],
+  ].filter(([, value]) => value);
+  await sendMail({
+    to: visit.email,
+    // No names here, as a subject can show on a locked phone.
+    subject: `Consultation ${news}: ${day}, ${clock(visit.start_min)}`,
+    text: `Assalamu alaikum ${visit.teacher},\n\n${intro}\n\n${rows.map(([label, value]) => `${label}: ${value}`).join('\n')}\n\nJazakAllah khair,\nHikmah\n\n${NO_REPLY}`,
+    html: page(
+      `<p>${intro}</p>
+<table style="font-size:16px;line-height:1.5">${rows.map(([label, value]) => `<tr><td style="padding:2px 16px 2px 0;color:#626b66;vertical-align:top">${label}</td><td>${escape(value)}</td></tr>`).join('')}</table>
+<p>JazakAllah khair,</p>`,
+      ` ${escape(visit.teacher)}`,
+    ),
+  });
+}
+
 /** Lets the office check that email works, and see what the mail server says if it does not. */
 export async function sendTestEmail(body: Body): Promise<void> {
   const to = text(body.email, 'an email address', 120);

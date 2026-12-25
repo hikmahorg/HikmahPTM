@@ -11,14 +11,14 @@ Parents sign in with their email address and a code sent to it, see their own ch
 - **Different teachers:** two slots, chosen separately, never at the same time.
 - Booked slots are greyed out for everyone else, and update every 10 seconds. The database refuses a second booking of the same slot, even if two parents confirm at the same moment.
 - A family cannot be booked with two teachers at once, including for brothers and sisters.
-- Parents can sign in again to see or cancel a booking. The only messages the portal sends are sign-in codes.
+- Parents can sign in again to see or cancel a booking. A teacher whose email address is in Setup is emailed when a visit with them is booked or cancelled. If that email fails, the booking still stands and is marked for the office.
 
 ## Admin panel
 
 - **Day plan:** every teacher side by side, with a print version. Click a free slot to block it for a break.
 - **All bookings:** search, filter, print, or download for Excel.
 - **Families:** import the student list, see who has not booked yet, and email each parent the link, with a note of who has been emailed. It warns when sign-in emails are not going out.
-- **Setup:** teachers and rooms, classes, consultation days, and opening or closing booking.
+- **Setup:** teachers with their rooms and email addresses, classes, consultation days, and opening or closing booking.
 
 ### The student list
 
