@@ -1,29 +1,30 @@
 # Parent consultation booking
 
-Parents open their family's own link, see their own children and book 10-minute consultations. The school office sees every booking in an admin panel at `/admin`.
+Parents sign in with their email address and a code sent to it, see their own children and book 10-minute consultations. The school office sees every booking in an admin panel at `/admin`.
 
 ## How booking works
 
 - The school loads the children, parents, classes and teachers. Parents never type these in, and see only their own children.
-- Each family has one private link, for both parents. To open it, a parent enters the last 4 digits of a mobile number the school has for them. Five wrong tries lock the link for 15 minutes, and longer each time after that.
+- Every parent uses the same web address. They enter an email address the school has for them, are sent a 6-digit code, and stay signed in on that device for 30 days.
+- A code works once, for 10 minutes and five tries. An address can ask for 3 codes in 15 minutes and 8 in a day. An address the school does not have gets the same answer but no email, so nobody can find out who is listed.
 - **Same teacher for both:** one visit of two slots in a row (20 minutes), covering both subjects. The office can change this to one 10-minute slot in Setup.
 - **Different teachers:** two slots, chosen separately, never at the same time.
 - Booked slots are greyed out for everyone else, and update every 10 seconds. The database refuses a second booking of the same slot, even if two parents confirm at the same moment.
 - A family cannot be booked with two teachers at once, including for brothers and sisters.
-- Parents can open their link again to see or cancel a booking. The portal does not send messages itself.
+- Parents can sign in again to see or cancel a booking. The only messages the portal sends are sign-in codes.
 
 ## Admin panel
 
 - **Day plan:** every teacher side by side, with a print version. Click a free slot to block it for a break.
 - **All bookings:** search, filter, print, or download for Excel.
-- **Families:** import the student list, see who has not booked yet, and send each parent their link by WhatsApp.
+- **Families:** import the student list, see who has not booked yet, and email each parent the link, with a note of who has been emailed. It warns when sign-in emails are not going out.
 - **Setup:** teachers and rooms, classes, consultation days, and opening or closing booking.
 
 ### The student list
 
 The import takes the same CSV file as the attendance portal, with the columns ID, Name, Surname, Classes, Teachers, Contact 1, C1 Email, C1 Mob, C1 Mob2, C1 Tel, and the same for contacts 2 and 3. It shows what it found before changing anything.
 
-- Children are matched by ID, so importing again keeps links and bookings.
+- Children are matched by ID, so importing again keeps bookings. An email address that is no longer in the file is signed out.
 - Children with an ID who are not in the new file are taken off the list. Any booking they had stays, marked "Check".
 - Brothers and sisters are grouped by the main contact's email, or mobile if there is no email.
 - After the event, remove the day in Setup. That clears its bookings, so the same children can book next term.
@@ -38,7 +39,7 @@ cp .dev.vars.example .dev.vars    # sets the admin password for your computer on
 npm run dev                       # http://localhost:3000
 ```
 
-This uses a database on your computer, never the live one. To try it out, open `/admin`, import `sample-list.csv` (made-up families) in Families, and add a day in Setup. No real email is sent: run `npm run mail` in a second terminal, and it shows each email.
+This uses a database on your computer, never the live one. To try it out, open `/admin`, import `sample-list.csv` (made-up families) in Families, and add a day in Setup. No real email is sent: run `npm run mail` in a second terminal, and it shows each email with its code.
 
 `npm test` runs the tests in Cloudflare's own runtime with a throwaway database. `npm run check` checks the types.
 
@@ -54,14 +55,13 @@ Children's details are stored in the D1 database `parent-consultation`, which is
    | --- | --- |
    | `ADMIN_PASSWORD` | A long password for the admin panel |
    | `SMTP_HOST` | The outgoing mail server's name, from step 4 |
-   | `SMTP_USER` | The full address of the mailbox that sends the emails |
+   | `SMTP_USER` | The full address of the mailbox that sends the codes |
    | `SMTP_PASSWORD` | That mailbox's password |
 
-4. The portal can send email through the domain's own mail server. In the web hosting's cPanel, open **Email Accounts**, create a mailbox only for this, and press **Connect Devices** to see the outgoing server. The portal always uses port 465 with SSL/TLS. If the server is `mail.` followed by the domain, its DNS record in Cloudflare must be **DNS only** (grey cloud), as mail cannot pass through Cloudflare's proxy. Never turn on Cloudflare **Email Routing** for this domain, as that would take over its incoming email.
+4. Sign-in codes are sent through the domain's own mail server. In the web hosting's cPanel, open **Email Accounts**, create a mailbox only for this, and press **Connect Devices** to see the outgoing server. The portal always uses port 465 with SSL/TLS. If the server is `mail.` followed by the domain, its DNS record in Cloudflare must be **DNS only** (grey cloud), as mail cannot pass through Cloudflare's proxy. Never turn on Cloudflare **Email Routing** for this domain, as that would take over its incoming email.
 5. Publishing also sets up `consultations.hikmahmk.org.uk`, which needs the domain in the same Cloudflare account. In the domain's **SSL/TLS, Edge Certificates**, turn on **Always Use HTTPS**.
 6. Open `/admin` on that address. Import the student list in Families, then add rooms and days in Setup.
-7. In Setup, use **Send a test email** and check that it arrives. It shows what the mail server said if it fails.
-8. Check a few families, then send the links from Families.
+7. In Setup, use **Send a test email** and check that it arrives. It shows what the mail server said if it fails. Then sign in as a parent with your own email address, and send the link from Families. Web hosts limit how many emails a domain can send in an hour, so find out the limit and invite families in groups if needed.
 
 Database changes go in a new numbered file in `migrations/`; never edit one that has already run. Apply them before merging the code that needs them, with `npx wrangler login` and `npx wrangler d1 migrations apply DB --remote`. `npm run deploy` does that and publishes from your own computer.
 

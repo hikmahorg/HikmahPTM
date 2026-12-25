@@ -1,5 +1,6 @@
 import { applyD1Migrations } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
+import { generateSignedCookie } from 'hono/cookie';
 import { beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import app from '../src/app';
 import { q, run } from '../src/db';
@@ -12,22 +13,18 @@ const ILM = 3;
 const DAY = 1;
 const TEN = 600;
 
-async function call(method: string, path: string, body?: unknown, cookie = '') {
+async function call(method: string, path: string, body?: unknown, cookie = '', headers: Record<string, string> = {}) {
   const response = await app.request(path, {
     method,
-    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), Cookie: cookie },
+    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), Cookie: cookie, ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: response.status, data: (await response.json()) as any, cookie: response.headers.get('Set-Cookie')?.split(';')[0] ?? '' };
 }
 
 const FAMILIES = 24;
-const tokenOf = (family: number) => `token-${family}`;
-/** Family n has mobile 07700 9000nn, a child 100+n with one teacher and a child 200+n with two. */
-const digitsOf = (family: number) => String(family).padStart(4, '0');
-const signInAs = async (family: number, digits = digitsOf(family)) =>
-  call('POST', '/api/family/signin', { token: tokenOf(family), digits });
-const cookies: string[] = [];
+/** Family n has the email parentn@example.com, a child 100+n with one teacher and a child 200+n with two. */
+const emailOf = (family: number) => `parent${family}@example.com`;
 
 /** Every email the portal tried to send, and whether sending works. */
 const emails: { to: string; text: string }[] = [];
@@ -42,6 +39,18 @@ vi.mock('../src/smtp', async (original) => {
     },
   };
 });
+const askCode = (email: string, ip = '198.51.100.1') =>
+  call('POST', '/api/family/code', { email }, '', { 'CF-Connecting-IP': ip });
+/** Waits for the email, which is sent after the page has its answer. */
+async function codeFor(email: string): Promise<string> {
+  const before = emails.length;
+  expect((await askCode(email)).status).toBe(200);
+  await vi.waitFor(() => expect(emails.length).toBeGreaterThan(before));
+  return emails.at(-1)!.text.match(/\d{6}/)![0];
+}
+const enter = (email: string, code: string) => call('POST', '/api/family/signin', { email, code });
+const wrong = (code: string) => String((Number(code) + 1) % 1_000_000).padStart(6, '0');
+const cookies: string[] = [];
 
 function request(family: number, shared: boolean, times: number[], extra: object = {}) {
   return {
@@ -63,20 +72,22 @@ const taken = () => q('SELECT day_id, teacher_id, start_min FROM taken_slots ORD
 beforeAll(() => applyD1Migrations(env.DB, env.TEST_MIGRATIONS));
 
 beforeEach(async () => {
-  emails.length = 0;
-  for (const table of ['login_failures', 'bookings', 'taken_slots', 'children', 'families', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
+  for (const table of ['login_failures', 'login_codes', 'code_requests', 'invites', 'bookings', 'taken_slots', 'children', 'families', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
   await run("UPDATE settings SET title = 'Parent Consultations', booking_open = 1, combined_slots = 2");
   await run("INSERT INTO teachers (id, name, room) VALUES (1, 'Shared', 'R1'), (2, 'Islamic', 'R2'), (3, 'Ilm', 'R3')");
   await run("INSERT INTO classes (id, name, subject, teacher_id) VALUES (1, 'A', 'is', 1), (2, 'A', 'i2a', 1), (3, 'B', 'is', 2), (4, 'B', 'i2a', 3)");
   await run("INSERT INTO days (id, day, start_min, end_min) VALUES (1, '2099-01-04', 600, 660), (2, '2020-01-05', 600, 660)");
+  const [{ secret }] = await q<{ secret: string }>('SELECT session_secret AS secret FROM settings');
   for (let n = 1; n <= FAMILIES; n++) {
-    await run('INSERT INTO families (id, token) VALUES (?, ?)', [n, tokenOf(n)]);
-    await run("INSERT INTO contacts VALUES (?, 1, ?, ?, '', '')", [n, `Parent ${n}`, `07700 90${digitsOf(n)}`]);
+    await run('INSERT INTO families (id, token) VALUES (?, ?)', [n, `token-${n}`]);
+    await run("INSERT INTO contacts VALUES (?, 1, ?, ?, '', ?)", [n, `Parent ${n}`, `07700 90${String(n).padStart(4, '0')}`, emailOf(n)]);
     await run("INSERT INTO children (id, school_id, first_name, last_name, family_id, is_class_id, i2a_class_id) VALUES (?, ?, ?, 'One', ?, 1, 2), (?, ?, ?, 'Two', ?, 3, 4)", [
       100 + n, `A${n}`, `Kid${n}`, n, 200 + n, `B${n}`, `Kid${n}`, n,
     ]);
-    cookies[n] = (await signInAs(n)).cookie;
+    cookies[n] = (await generateSignedCookie('consultations_family', emailOf(n), secret)).split(';')[0];
   }
+  emails.length = 0;
+  sending = true;
 });
 
 test('one teacher for both subjects gives one visit across two slots in a row', async () => {
@@ -180,7 +191,7 @@ test('a parent sees their own children only, and nothing about who took other sl
   expect(data.taken).toHaveLength(2);
   expect(data.mine).toHaveLength(0);
   const page = JSON.stringify(data);
-  for (const secret of ['Kid2', 'Parent 2', '900002', 'private note', tokenOf(2)]) expect(page).not.toContain(secret);
+  for (const secret of ['Kid2', 'Parent 2', '900002', emailOf(2), 'private note', 'token-']) expect(page).not.toContain(secret);
 });
 
 test('a parent cannot book or cancel for another family’s child', async () => {
@@ -191,38 +202,142 @@ test('a parent cannot book or cancel for another family’s child', async () => 
   expect(await taken()).toHaveLength(2);
 });
 
-test('the link alone shows nothing until the right digits are given', async () => {
+test('nothing is shown without signing in', async () => {
   expect((await call('GET', '/api/family')).status).toBe(401);
   expect((await call('POST', '/api/family/bookings', request(1, true, [600]))).status).toBe(401);
-  expect((await call('GET', '/api/family', undefined, `consultations_family=${tokenOf(1)}:1`)).status).toBe(401);
-  expect((await call('GET', '/api/family', undefined, `consultations_family=${tokenOf(1)}%3A1.${'A'.repeat(43)}%3D`)).status).toBe(401);
-  const wrong = await signInAs(1, '9999');
-  expect(wrong.status).toBe(401);
-  expect(wrong.cookie).toBe('');
-  expect(JSON.stringify(wrong.data)).not.toContain('Parent');
-  expect((await call('POST', '/api/family/signin', { token: tokenOf(1), digits: '' })).status).toBe(400);
-  // Another family's digits do not open this family's link.
-  expect((await signInAs(1, digitsOf(2))).status).toBe(401);
-  // Being signed in to one family does not count for another family's link.
-  expect((await call('POST', '/api/family/session', { token: tokenOf(2) }, cookies[1])).data.signedIn).toBe(false);
-  expect((await call('POST', '/api/family/session', { token: tokenOf(1) }, cookies[1])).data.signedIn).toBe(true);
+  expect((await call('DELETE', '/api/family/bookings/101')).status).toBe(401);
+  const forged = encodeURIComponent(emailOf(1));
+  expect((await call('GET', '/api/family', undefined, `consultations_family=${forged}`)).status).toBe(401);
+  expect((await call('GET', '/api/family', undefined, `consultations_family=${forged}.${'A'.repeat(43)}%3D`)).status).toBe(401);
 });
 
-test('guessing the digits locks the link, even with many guesses at once', async () => {
-  const results = await Promise.all(Array.from({ length: 20 }, (_, i) => signInAs(1, String(5000 + i))));
-  expect(results.filter((r) => r.status === 401)).toHaveLength(5);
-  expect(results.filter((r) => r.status === 429)).toHaveLength(15);
-  expect((await signInAs(1)).status).toBe(429);
-  expect((await signInAs(2)).status).toBe(200);
+test('a parent signs in with their email address and the code sent to it, once', async () => {
+  const code = await codeFor(' Parent1@Example.com ');
+  expect(code).toMatch(/^\d{6}$/);
+  expect(emails).toEqual([{ to: emailOf(1), text: expect.stringContaining(code) }]);
+  expect(JSON.stringify(await q('SELECT * FROM login_codes'))).not.toContain(code);
+  // The code only opens the family it was sent to.
+  expect((await enter(emailOf(2), code)).status).toBe(401);
+  expect((await enter(emailOf(1), wrong(code))).status).toBe(401);
+  const signedIn = await enter('PARENT1@example.com', code);
+  expect(signedIn.status).toBe(200);
+  const page = (await call('GET', '/api/family', undefined, signedIn.cookie)).data;
+  expect(page.parentName).toBe('Parent 1');
+  expect(page.children.map((s: { id: number }) => s.id)).toEqual([101, 201]);
+  expect((await enter(emailOf(1), code)).status).toBe(401);
 });
 
-test('either parent can sign in, and a replaced link stops working everywhere', async () => {
-  await run("INSERT INTO contacts VALUES (1, 2, 'Other parent', '', '07700 905555', '')");
-  const other = await signInAs(1, '5555');
+test('a code sent twice at the same moment signs in only once', async () => {
+  const code = await codeFor(emailOf(1));
+  const results = await Promise.all([1, 2, 3].map(() => enter(emailOf(1), code)));
+  expect(results.map((r) => r.status).sort()).toEqual([200, 401, 401]);
+});
+
+test('an address the school does not have gets the same answer and no email', async () => {
+  const known = await askCode(emailOf(1));
+  const unknown = await askCode('nobody@example.com');
+  expect([unknown.status, unknown.data]).toEqual([known.status, known.data]);
+  await vi.waitFor(() => expect(emails).toHaveLength(1));
+  await new Promise((done) => setTimeout(done, 100));
+  expect(emails.map((e) => e.to)).toEqual([emailOf(1)]);
+  expect((await enter('nobody@example.com', '123456')).data).toEqual((await enter(emailOf(1), '123456')).data);
+  for (const address of ['', 'parent1', 'a@b', 'a b@example.com', 'a@example.com,b@example.com']) expect((await askCode(address)).status).toBe(400);
+});
+
+test('guessing a code stops after five tries, even when sent all at once', async () => {
+  const code = await codeFor(emailOf(1));
+  await Promise.all(Array.from({ length: 20 }, () => enter(emailOf(1), wrong(code))));
+  expect(await q('SELECT tries FROM login_codes')).toEqual([{ tries: 5 }]);
+  expect((await enter(emailOf(1), code)).status).toBe(401);
+  // A new code works again.
+  expect((await enter(emailOf(1), await codeFor(emailOf(1)))).status).toBe(200);
+});
+
+test('a code runs out after ten minutes', async () => {
+  const code = await codeFor(emailOf(1));
+  await run('UPDATE login_codes SET expires_at = expires_at - 600000');
+  expect((await enter(emailOf(1), code)).status).toBe(401);
+});
+
+test('one address gets a few codes only, whether or not it is listed', async () => {
+  for (const email of [emailOf(1), 'nobody@example.com']) {
+    const statuses = (await Promise.all(Array.from({ length: 10 }, (_, i) => askCode(email, `198.51.100.${i}`)))).map((r) => r.status);
+    expect(statuses.filter((status) => status === 200)).toHaveLength(3);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(7);
+  }
+  await vi.waitFor(() => expect(emails).toHaveLength(3));
+  // Later the same day there are more, up to eight in all.
+  for (const total of [6, 8]) {
+    await run('UPDATE code_requests SET at = at - 1000000');
+    await Promise.all(Array.from({ length: 5 }, () => askCode(emailOf(1))));
+    await vi.waitFor(() => expect(emails).toHaveLength(total));
+  }
+  expect((await askCode(emailOf(2))).status).toBe(200);
+});
+
+test('one place cannot ask for codes without end', async () => {
+  await run("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) INSERT INTO code_requests (email, ip, at) SELECT 'x' || i, '198.51.100.1', ? FROM n", [Date.now()]);
+  expect((await askCode(emailOf(1))).status).toBe(429);
+  expect((await askCode(emailOf(1), '198.51.100.2')).status).toBe(200);
+});
+
+test('the office can send a test email, and is told why if it fails', async () => {
+  const testEmail = async (email: string, cookie = '') => call('POST', '/api/admin/test-email', { email }, cookie);
+  expect((await testEmail('office@example.com')).status).toBe(401);
+  const cookie = await signIn();
+  expect((await testEmail('office', cookie)).status).toBe(400);
+  expect(emails).toEqual([]);
+  expect((await testEmail('office@example.com', cookie)).status).toBe(200);
+  expect(emails).toEqual([{ to: 'office@example.com', text: expect.stringContaining('This is a test') }]);
+  sending = false;
+  const failed = await testEmail('office@example.com', cookie);
+  sending = true;
+  expect(failed).toMatchObject({ status: 502, data: { error: 'Too many emails this hour' } });
+});
+
+test('the office emails a parent the link, and sees who has been emailed', async () => {
+  const invite = (familyId: number, email: string, cookie = '') => call('POST', '/api/admin/invite', { familyId, email }, cookie);
+  expect((await invite(1, emailOf(1))).status).toBe(401);
+  const cookie = await signIn();
+  const invitedAt = async () => (await call('GET', '/api/admin/overview', undefined, cookie)).data.families.map((f: any) => f.contacts[0].invited_at);
+  // Not another family's address, nor one the school does not have.
+  for (const email of [emailOf(2), 'nobody@example.com']) expect((await invite(1, email, cookie)).status).toBe(409);
+  sending = false;
+  expect(await invite(1, emailOf(1), cookie)).toMatchObject({ status: 502, data: { error: 'Too many emails this hour' } });
+  sending = true;
+  expect((await invitedAt()).every((at: unknown) => at === null)).toBe(true);
+
+  emails.length = 0;
+  expect((await invite(1, emailOf(1).toUpperCase(), cookie)).status).toBe(200);
+  expect(emails).toEqual([{ to: emailOf(1), text: expect.stringMatching(/Parent 1,[^]*http:\/\/localhost\n[^]*parent1@example\.com/) }]);
+  const [first, ...others] = await invitedAt();
+  expect(first).toBeGreaterThan(Date.now() - 60_000);
+  expect(others.every((at: unknown) => at === null)).toBe(true);
+});
+
+test('the office is told when emails are not going out', async () => {
+  sending = false;
+  await codeFor(emailOf(1));
+  const cookie = await signIn();
+  await vi.waitFor(async () => expect((await call('GET', '/api/admin/overview', undefined, cookie)).data.failedEmails).toBe(1));
+});
+
+test('either parent can sign in, and an address taken off the list is signed out', async () => {
+  await run("INSERT INTO contacts VALUES (1, 2, 'Other parent', '', '07700 905555', 'Other@example.com')");
+  const other = await enter('other@example.com', await codeFor('other@example.com'));
   expect((await call('GET', '/api/family', undefined, other.cookie)).data.parentName).toBe('Other parent');
-  await call('POST', '/api/admin/links', { familyId: 1 }, await signIn());
+  await run('DELETE FROM contacts WHERE family_id = 1 AND position = 2');
   expect((await call('GET', '/api/family', undefined, other.cookie)).status).toBe(401);
-  expect((await signInAs(1)).status).toBe(404);
+  expect((await call('GET', '/api/family', undefined, cookies[1])).status).toBe(200);
+});
+
+test('an address listed for two families sees and books for both', async () => {
+  await run("INSERT INTO contacts VALUES (2, 2, 'Grandparent', '', '', ?)", [emailOf(1)]);
+  const page = (await call('GET', '/api/family', undefined, cookies[1])).data;
+  expect(page.children.map((s: { id: number }) => s.id).sort()).toEqual([101, 102, 201, 202]);
+  expect((await book(1, true, [600], { childId: 102 })).status).toBe(201);
+  expect(await q('SELECT DISTINCT family_id FROM taken_slots')).toEqual([{ family_id: 2 }]);
+  expect((await call('DELETE', '/api/family/bookings/102', undefined, cookies[1])).status).toBe(200);
 });
 
 const LIST = `ID,Name,Surname,Classes,Teachers,Contact 1 (main),C1 Email,C1 Address,C1 Tel,C1 Mob,C1 Mob2,Contact 2,C2 Mob
@@ -241,7 +356,7 @@ test('importing the student list is checked first, then groups brothers and sist
   const check = await call('POST', '/api/admin/import', { csv: LIST }, cookie);
   expect(check.data).toMatchObject({ children: 3, families: 2 });
   expect(check.data.leaving).toHaveLength(FAMILIES * 2);
-  expect(check.data.problems.join()).toContain('no mobile number');
+  expect(check.data.problems.join()).toContain('no email address');
   expect(await q("SELECT id FROM children WHERE school_id = '10'")).toHaveLength(0);
 
   expect((await call('POST', '/api/admin/import', { csv: LIST, apply: true }, cookie)).status).toBe(200);
@@ -254,7 +369,7 @@ test('importing the student list is checked first, then groups brothers and sist
     { first_name: 'Aisha', is_class: 'IS1', is_teacher: 'Teacher X', i2a_class: 'I2A 7', i2a_teacher: 'Teacher Y' },
     { first_name: 'Zoë "Zo"', is_class: 'IS1', is_teacher: 'Teacher X', i2a_class: null, i2a_teacher: null },
   ]);
-  expect((await call('POST', '/api/family/signin', { token: khan.token, digits: '0102' })).status).toBe(200);
+  expect((await call('POST', '/api/family/signin', { email: 'sara@example.com', code: await codeFor('sara@example.com') })).status).toBe(200);
   // Children who left can no longer be seen or booked by their parents.
   expect((await call('GET', '/api/family', undefined, cookies[1])).data.children).toHaveLength(0);
   expect((await book(1, true, [600])).status).toBe(404);
@@ -282,11 +397,12 @@ test('a whole school can be imported in one go', async () => {
 test('the office can add and edit a family by hand', async () => {
   const cookie = await signIn();
   const save = (body: object) => call('POST', '/api/admin/families', body, cookie);
-  const parent = { name: 'New Parent', mobile: '+447700905678' };
+  const parent = { name: 'New Parent', mobile: '+447700905678', email: 'new@example.com' };
   const child = { firstName: 'New', lastName: 'Child', schoolId: 'N1', isClassId: 1, i2aClassId: null };
   expect((await save({ contacts: [parent], children: [child] })).status).toBe(200);
   const [{ id, family_id }] = await q<{ id: number; family_id: number }>("SELECT id, family_id FROM children WHERE school_id = 'N1'");
   expect((await save({ contacts: [{ ...parent, mobile: '12' }], children: [child] })).status).toBe(400);
+  expect((await save({ contacts: [{ ...parent, email: '' }], children: [child] })).status).toBe(400);
   expect((await save({ contacts: [parent], children: [child] })).status).toBe(409);
   // A child cannot be moved in from another family by sending its number.
   expect((await save({ id: family_id, contacts: [parent], children: [{ ...child, id: 101 }] })).status).toBe(409);
@@ -363,23 +479,9 @@ test('sign-in cookies are only sent over https on the real site', async () => {
   const response = await app.request('https://bookings.example.com/api/family/signin', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: tokenOf(1), digits: digitsOf(1) }),
+    body: JSON.stringify({ email: emailOf(1), code: await codeFor(emailOf(1)) }),
   });
   expect(response.headers.get('Set-Cookie')).toMatch(/; Secure/);
-});
-
-test('the office can send a test email, and is told why if it fails', async () => {
-  const testEmail = async (email: string, cookie = '') => call('POST', '/api/admin/test-email', { email }, cookie);
-  expect((await testEmail('office@example.com')).status).toBe(401);
-  const cookie = await signIn();
-  expect((await testEmail('office', cookie)).status).toBe(400);
-  expect(emails).toEqual([]);
-  expect((await testEmail('office@example.com', cookie)).status).toBe(200);
-  expect(emails).toEqual([{ to: 'office@example.com', text: expect.stringContaining('This is a test') }]);
-  sending = false;
-  const failed = await testEmail('office@example.com', cookie);
-  sending = true;
-  expect(failed).toMatchObject({ status: 502, data: { error: 'Too many emails this hour' } });
 });
 
 test('repeated wrong passwords are locked out, even when sent all at once', async () => {
