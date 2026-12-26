@@ -7,7 +7,7 @@ const VIEWS = { plan: 'Day plan', bookings: 'All bookings', families: 'Families'
 let data;
 let view = 'plan';
 let dayId;
-let planTeacher = ''; // one teacher's id, or '' for all of them
+let planColumn = ''; // one column's key, or '' for all of them
 let setupTab = 'booking';
 let tasksOpen = true;
 let unsaved = () => false; // whether the page on screen has changes that are not saved
@@ -204,62 +204,102 @@ function shortOfTime() {
   }).filter((t) => t.short > 0).sort((a, b) => b.short - a.short);
 }
 
+/**
+ * The columns of the day plan, one for each class. Classes that share a teacher and children, such as IS1 and I2A 1,
+ * share a column, as the parents come once for both. In class order: IS1, IS2, I2A 2, and so on.
+ */
+function planColumns() {
+  const children = data.families.flatMap((f) => f.children);
+  const numberOf = (c) => Number(c.name.match(/\d+$/)?.[0] ?? Infinity);
+  const order = (a, b) => (numberOf(a) === numberOf(b) ? 0 : numberOf(a) - numberOf(b)) || b.subject.localeCompare(a.subject) || a.name.localeCompare(b.name, 'en', { numeric: true });
+  const columns = [];
+  for (const c of data.classes.filter((x) => x.teacher_id).sort(order)) {
+    const together = columns.find((column) => column.teacher.id === c.teacher_id
+      && column.classes.some((x) => children.some((s) => [s.is_class_id, s.i2a_class_id].includes(x.id) && [s.is_class_id, s.i2a_class_id].includes(c.id))));
+    if (together) together.classes.push(c);
+    else columns.push({ key: `c${c.id}`, teacher: data.teachers.find((t) => t.id === c.teacher_id), classes: [c] });
+  }
+  // A teacher who has lost their classes can still have visits that were booked before.
+  for (const teacher of data.teachers) {
+    if (!columns.some((column) => column.teacher.id === teacher.id) && data.appointments.some((a) => a.teacher_id === teacher.id)) columns.push({ key: `t${teacher.id}`, teacher, classes: [] });
+  }
+  for (const column of columns) column.name = column.classes.map((c) => c.name).join(' and ') || column.teacher.name;
+  return columns;
+}
+
+/** The column a visit belongs in. If the child has changed class since, it stays with the teacher they booked. */
+function columnOf(a, columns) {
+  const theirs = columns.filter((column) => column.teacher.id === a.teacher_id);
+  return theirs.find((column) => column.classes.some((c) => a.subject !== (c.subject === 'is' ? 'i2a' : 'is') && c.name === (c.subject === 'is' ? a.is_class : a.i2a_class))) ?? theirs[0];
+}
+
 function planView() {
   const day = data.days.find((d) => d.id === dayId);
   if (!day || !data.teachers.length) {
     return [h('h1', {}, 'Day plan'), h('p', { class: 'muted' }, 'Your plan for each day will show here once these are done.'), tasks()];
   }
-  const teachers = data.teachers.filter((t) => !planTeacher || t.id === Number(planTeacher));
-  const shown = new Set(teachers.map((t) => t.id));
-  const appointments = data.appointments.filter((a) => a.day_id === dayId && shown.has(a.teacher_id));
+  const all = planColumns();
+  if (!all.some((column) => column.key === planColumn)) planColumn = '';
+  const homes = new Map(data.appointments.filter((a) => a.day_id === dayId).map((a) => [a.id, columnOf(a, all)]));
+  const missing = ({ teacher, key }) => isAway(dayId, teacher.id) && ![...homes.values()].some((home) => home.key === key);
+  // A teacher who is away takes up no room, unless a visit is still booked with them or they were asked for.
+  const columns = all.filter((column) => (planColumn ? column.key === planColumn : !missing(column)));
   // Each teacher's times by when they start, as teachers can have visits of different lengths.
-  const columns = teachers.map((t) => ({ teacher: t, times: new Map(teacherTimes(t, day).map((slot) => [slot.start, slot])) }));
-  const away = new Set(teachers.filter((t) => isAway(dayId, t.id)).map((t) => t.id));
-  const free = columns.filter(({ teacher }) => !away.has(teacher.id)).flatMap(({ times }) => [...times.values()]).filter((slot) => !slot.by && !slot.short).length;
+  for (const column of columns) column.times = new Map(teacherTimes(column.teacher, day).map((slot) => [slot.start, slot]));
+  const appointments = data.appointments.filter((a) => a.day_id === dayId && columns.includes(homes.get(a.id)));
+  // A teacher with two classes has one set of times, so theirs are counted once.
+  const teachers = data.teachers.filter((t) => columns.some((column) => column.teacher.id === t.id));
+  const free = teachers.filter((t) => !isAway(dayId, t.id)).flatMap((t) => teacherTimes(t, day)).filter((slot) => !slot.by && !slot.short).length;
   const now = minutesNow(day);
 
-  const cell = (teacher, { start, end, by, short }) => {
+  const cell = (column, { start, end, by, short }) => {
+    const { teacher } = column;
     const props = { rowspan: end - start, style: `height:${(end - start) * 8}px` };
+    if (by?.id && homes.get(by.id) !== column) {
+      return h('td', props, h('button', { class: 'cell elsewhere', title: `${teacher.name} is with another class`, onclick: () => details(by) }, `${time(start)} With ${homes.get(by.id).name}`));
+    }
     if (by?.id) {
       return h('td', props, h('button', { class: `cell booked ${by.subject}`, onclick: () => details(by) },
-        h('b', {}, by.child_name), h('div', { class: 'sub' }, [time(start), by.parent_name, by.subject !== 'both' && SUBJECTS[by.subject]].filter(Boolean).join(', ')),
-        planTeacher && h('div', {}, [by.phone, classesOf(by), by.notes].filter(Boolean).join(' · ')), checkPill(by)));
+        h('b', {}, by.child_name), h('div', { class: 'sub' }, [time(start), by.parent_name, column.classes.length !== 1 && by.subject !== 'both' && SUBJECTS[by.subject]].filter(Boolean).join(', ')),
+        planColumn && h('div', {}, [by.phone, classesOf(by), by.notes].filter(Boolean).join(' · ')), checkPill(by)));
     }
-    if (away.has(teacher.id)) return h('td', { ...props, class: 'away' });
+    if (isAway(dayId, teacher.id)) return h('td', { ...props, class: 'away' });
     if (short) return h('td', props);
     return h('td', props, h('button', {
       class: `cell ${by ? 'blocked' : 'free'}`,
       title: by ? 'Open this time again' : 'Block this time, for example for a break',
-      'aria-label': `${teacher.name}, ${time(start)}, ${by ? 'blocked. Open again' : 'free. Block'}`,
+      'aria-label': `${column.name}, ${time(start)}, ${by ? 'blocked. Open again' : 'free. Block'}`,
       onclick: () => block(teacher, start, end - start, !by),
     }, `${time(start)} `, h('span', {}, by ? 'Blocked' : 'Block this time')));
   };
   const rows = [];
   for (let start = day.start_min; start < day.end_min; start++) {
     if (inBreak(day, start)) {
-      if (start === day.break_start) rows.push(h('tr', { class: 'break' }, h('th', { scope: 'row', class: now >= start && now < day.break_end && 'now' }, time(start)), h('td', { colspan: teachers.length }, `Salah break until ${time(day.break_end)}`)));
+      if (start === day.break_start) rows.push(h('tr', { class: 'break' }, h('th', { scope: 'row', class: now >= start && now < day.break_end && 'now' }, time(start)), h('td', { colspan: Math.max(1, columns.length) }, `Salah break until ${time(day.break_end)}`)));
       continue;
     }
     rows.push(h('tr', { class: start % 60 === 0 && 'hour' },
       start % 10 === 0 && h('th', { scope: 'row', rowspan: 10, class: now >= start && now < start + 10 && 'now' }, time(start)),
-      columns.map(({ teacher, times }) => times.has(start) && cell(teacher, times.get(start)))));
+      columns.map((column) => column.times.has(start) && cell(column, column.times.get(start)))));
   }
   const awayOnDay = data.teachers.filter((t) => isAway(dayId, t.id));
+  const classNames = (t) => all.filter((column) => column.teacher.id === t.id && column.classes.length).map((column) => column.name).join(' and ');
+  const one = planColumn ? columns[0] : null;
   const stat = (label, value) => h('div', { class: 'stat' }, h('span', { class: 'small muted' }, label), h('strong', {}, value));
   const children = data.families.flatMap((f) => f.children).filter((s) => s.status !== 'away');
   return [
     h('div', { class: 'head' },
-      h('div', {}, h('h1', {}, 'Day plan'), h('p', { class: 'muted' }, [date(day.day), planTeacher && teachers[0]?.name].filter(Boolean).join(', '))),
+      h('div', {}, h('h1', {}, 'Day plan'), h('p', { class: 'muted' }, [date(day.day), one && one.name, one && one.classes.length > 0 && one.teacher.name].filter(Boolean).join(', '))),
       h('div', { class: 'actions noprint' },
-        h('button', { class: 'btn sm', disabled: !appointments.length, title: !appointments.length && 'Nothing is booked yet', onclick: () => printSheets(day, teachers, appointments) }, planTeacher ? 'Print booked times' : 'Print each teacher’s times'),
+        h('button', { class: 'btn sm', disabled: !appointments.length, title: !appointments.length && 'Nothing is booked yet', onclick: () => printSheets(day, appointments, one) }, one ? 'Print booked times' : 'Print each teacher’s times'),
         h('button', { class: 'btn sm sec', onclick: () => print() }, 'Print day plan'))),
     tasks(),
     h('div', { class: 'planbar noprint' },
       h('div', { class: 'segments', role: 'group', 'aria-label': 'Day' }, data.days.map((d) =>
         h('button', { class: 'chip', 'aria-pressed': String(d.id === dayId), onclick: () => { dayId = d.id; render(); } }, date(d.day, 'short')))),
-      select({ 'aria-label': 'Teacher', onchange: (event) => { planTeacher = event.target.value; render(); } },
-        [['', 'All teachers'], ...data.teachers.map((t) => [t.id, t.name])], planTeacher)),
-    awayOnDay.length > 0 && h('p', { class: 'note noprint' }, `Away this day: ${awayOnDay.map((t) => t.name).join(', ')}. Parents cannot book them. `,
+      select({ 'aria-label': 'Class', onchange: (event) => { planColumn = event.target.value; render(); } },
+        [['', 'All classes'], ...all.map((column) => [column.key, column.classes.length ? `${column.name}, ${column.teacher.name}` : column.name])], planColumn)),
+    awayOnDay.length > 0 && h('p', { class: 'note noprint' }, `Away this day: ${awayOnDay.map((t) => (classNames(t) ? `${t.name} (${classNames(t)})` : t.name)).join(', ')}. Parents cannot book them. `,
       h('button', { class: 'link', onclick: () => openSetup('away') }, 'Change')),
     h('div', { class: 'stats noprint' },
       stat('Children booked, all days', `${children.filter((s) => s.status === 'booked').length} of ${children.length}`),
@@ -271,13 +311,14 @@ function planView() {
     h('div', { class: 'key noprint' }, h('span', {}, h('i', { class: 'both' }), 'Both subjects together'), h('span', {}, h('i'), 'One subject'),
       h('span', {}, h('i', { class: 'blocked' }), 'Blocked'), h('span', {}, 'Press a booking for details, or an empty time to block it for a break.')),
     h('div', { class: 'tablebox planbox' }, h('table', { class: 'plan' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), teachers.map((t) => h('th', { scope: 'col' }, t.name, away.has(t.id) ? h('small', {}, 'Away') : t.room ? h('small', {}, t.room) : h('small', { class: 'noprint' }, 'No room set'))))),
+      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), columns.map(({ name, classes, teacher: t }) => h('th', { scope: 'col' }, name, classes.length > 0 && h('small', { class: 'teacher' }, t.name),
+        isAway(dayId, t.id) ? h('small', {}, 'Away') : t.room ? h('small', {}, t.room) : h('small', { class: 'noprint' }, 'No room set'))))),
       h('tbody', {}, rows))),
   ];
 }
 
-/** Prints a page for each teacher with their booked visits, to hand out on the day. Teachers with none are left out. */
-function printSheets(day, teachers, appointments) {
+/** Prints a page for each teacher with their booked visits, to hand out on the day, or one page for one column of the plan. Teachers with no visits are left out. */
+function printSheets(day, appointments, column) {
   const visitsWith = Map.groupBy(appointments, (a) => a.teacher_id);
   const row = (a) => h('tr', {},
     h('td', { class: 'nowrap' }, h('strong', {}, range(a.start_min, a.minutes))),
@@ -286,12 +327,12 @@ function printSheets(day, teachers, appointments) {
     h('td', {}, a.parent_name, h('div', {}, a.phone)),
     h('td', {}, a.notes));
   const pause = () => h('tr', { class: 'break' }, h('td', { colspan: 5 }, `${time(day.break_start)} to ${time(day.break_end)}: Salah break`));
-  const sheets = h('div', { class: 'sheets' }, teachers.filter((t) => visitsWith.has(t.id)).map((t) => {
+  const sheets = h('div', { class: 'sheets' }, data.teachers.filter((t) => visitsWith.has(t.id)).map((t) => {
     const visits = visitsWith.get(t.id);
     const before = visits.filter((a) => a.start_min < day.break_start);
     return h('section', {},
       h('h1', {}, t.name),
-      h('p', {}, [date(day.day), t.room, plural(visits.length, 'visit')].filter(Boolean).join(', ')),
+      h('p', {}, [column?.classes.length > 0 && column.name, date(day.day), t.room, plural(visits.length, 'visit')].filter(Boolean).join(', ')),
       h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Child', 'Subject', 'Parent', 'Note'].map((text) => h('th', { scope: 'col' }, text)))),
         h('tbody', {}, before.map(row), day.break_end > 0 && pause(), visits.slice(before.length).map(row))));
   }));
