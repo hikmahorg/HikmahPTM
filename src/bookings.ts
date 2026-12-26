@@ -79,7 +79,7 @@ export function bookableVisits(visits: Visit[], booked: Visit['subject'][], days
 /** Every minute that a visit takes up. Time is stored by the minute, so visits of any length can follow each other without a gap. */
 export const minutesIn = (start: number, minutes: number) => Array.from({ length: minutes }, (_, i) => start + i);
 
-/** Books every consultation one of this parent's own children still needs. */
+/** Books every consultation one of this parent's own children still needs, or those of them that were chosen. */
 export async function createBooking(parent: Parent, body: Body): Promise<void> {
   const childId = integer(body.childId, 'a child');
   const notes = text(body.notes, 'your note', 500, false);
@@ -110,13 +110,15 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
   }
 
   const choices = Array.isArray(body.appointments) ? (body.appointments as (Body | null)[]) : [];
-  if (choices.length !== needed.length || !needed.every((n) => choices.some((c) => c?.subject === n.subject))) {
+  // Not every visit has to be booked at once, as a teacher can have no times left. The rest can be added later.
+  const chosen = needed.filter((n) => choices.some((c) => c?.subject === n.subject));
+  if (!chosen.length || choices.length !== chosen.length) {
     throw new UserError(409, 'Please choose your times again, as your child’s teachers or their days have changed.');
   }
 
   const occupied = new Set<string>();
   const appointments: (Visit & { dayId: number; start: number; times: number[] })[] = [];
-  for (const need of needed) {
+  for (const need of chosen) {
     const choice = choices.find((c) => c?.subject === need.subject)!;
     const dayId = integer(choice.dayId, 'a day');
     const start = integer(choice.start, 'a time');
@@ -182,7 +184,7 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
     }
     throw error;
   }
-  const added = visitsOf('b.child_id = ? AND a.subject IN (SELECT value FROM json_each(?))', [childId, JSON.stringify(needed.map((v) => v.subject))]);
+  const added = visitsOf('b.child_id = ? AND a.subject IN (SELECT value FROM json_each(?))', [childId, JSON.stringify(chosen.map((v) => v.subject))]);
   waitUntil(added.all<VisitDetails>().then(({ results }) => tellTeachers('booked', results)).catch(console.error));
 }
 

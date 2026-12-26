@@ -671,6 +671,20 @@ test('marking a teacher as away keeps booked visits and marks them for the offic
   expect(await visits()).toEqual([0, 0]);
 });
 
+test('one of two visits can be booked when the other teacher is full, and the office sees one is missing', async () => {
+  const cookie = await signIn();
+  const child = async () =>
+    (await call('GET', '/api/admin/overview', undefined, cookie)).data.families.flatMap((f: any) => f.children).find((s: { id: number }) => s.id === 201);
+  const one = (subject: string, start: number) => ({ appointments: [{ subject, dayId: DAY, start }] });
+  expect((await book(1, false, [], { appointments: [] })).status).toBe(409);
+  expect((await book(1, false, [], one('both', 600))).status).toBe(409);
+  expect((await book(1, false, [], { appointments: [...one('is', 600).appointments, ...one('is', 610).appointments] })).status).toBe(409);
+  expect((await book(1, false, [], one('is', 600))).status).toBe(201);
+  expect(await child()).toMatchObject({ booked: 1, status: 'waiting' });
+  expect((await book(1, false, [], one('i2a', 610))).status).toBe(201);
+  expect(await child()).toMatchObject({ booked: 1, status: 'booked' });
+});
+
 test('5-minute visits follow each other, also after a longer one booked earlier', async () => {
   await run('UPDATE settings SET single_minutes = 6');
   expect((await book(1, false, [600, 606])).status).toBe(201);
