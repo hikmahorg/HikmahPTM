@@ -3,6 +3,8 @@ import { env } from 'cloudflare:workers';
 
 export interface Message {
   to: string;
+  /** Where an answer goes, if not to the mailbox that sends the email. */
+  replyTo?: string;
   subject: string;
   text: string;
   html: string;
@@ -93,7 +95,7 @@ export async function deliver(connection: Connection, login: { user: string; pas
   await say('QUIT').catch(() => {}); // already accepted, so a server that hangs up first does no harm
 }
 
-function compose(from: string, { to, subject, text, html }: Message): string {
+function compose(from: string, { to, replyTo, subject, text, html }: Message): string {
   const boundary = crypto.randomUUID();
   // Base64 keeps lines short and never starts one with a dot, which would need escaping.
   const part = (type: string, body: string) => [
@@ -106,6 +108,7 @@ function compose(from: string, { to, subject, text, html }: Message): string {
   return [
     `From: ${FROM_NAME} <${from}>`,
     `To: <${to}>`,
+    ...(replyTo ? [`Reply-To: <${replyTo}>`] : []),
     `Subject: =?utf-8?B?${base64(subject)}?=`,
     `Date: ${new Date().toUTCString().replace('GMT', '+0000')}`,
     `Message-ID: <${crypto.randomUUID()}@${from.split('@')[1]}>`,

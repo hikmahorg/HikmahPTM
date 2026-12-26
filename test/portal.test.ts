@@ -218,6 +218,7 @@ test('a parent signs in with their email address and the code sent to it, once',
   const code = await codeFor(' Parent1@Example.com ');
   expect(code).toMatch(/^\d{6}$/);
   expect(emails).toEqual([{ to: emailOf(1), text: expect.stringContaining(code) }]);
+  expect(emails[0].text).toContain('not monitored. If you have any questions, please email info@hikmahmk.org.uk.');
   expect(JSON.stringify(await q('SELECT * FROM login_codes'))).not.toContain(code);
   // The code only opens the family it was sent to.
   expect((await enter(emailOf(2), code)).status).toBe(401);
@@ -312,7 +313,7 @@ test('the office emails a parent the link, and sees who has been emailed', async
 
   emails.length = 0;
   expect((await invite(1, emailOf(1).toUpperCase(), cookie)).status).toBe(200);
-  expect(emails).toEqual([{ to: emailOf(1), text: expect.stringMatching(/Parent 1,[^]*http:\/\/localhost\n[^]*parent1@example\.com/) }]);
+  expect(emails).toEqual([{ to: emailOf(1), text: expect.stringMatching(/Parent 1,[^]*http:\/\/localhost\n[^]*parent1@example\.com[^]*not monitored\.[^]*info@hikmahmk\.org\.uk/) }]);
   const [first, ...others] = await invitedAt();
   expect(first).toBeGreaterThan(Date.now() - 60_000);
   expect(others.every((at: unknown) => at === null)).toBe(true);
