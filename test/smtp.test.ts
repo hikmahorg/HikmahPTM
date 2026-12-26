@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { deliver } from '../src/smtp';
 
 const LOGIN = { user: 'office@school.example', password: 'pä55 word' };
-const MESSAGE = { to: 'parent@example.com', subject: '123456 is your code – ok', text: `.\nZoë ${'long '.repeat(60)}`, html: '<p>Zoë</p>' };
+const MESSAGE = { to: 'parent@example.com', replyTo: 'questions@school.example', subject: '123456 is your code – ok', text: `.\nZoë ${'long '.repeat(60)}`, html: '<p>Zoë</p>' };
 const decode = (value: string) => new TextDecoder().decode(Uint8Array.from(atob(value), (c) => c.charCodeAt(0)));
 
 /** A mail server that gives these answers in turn, a few bytes at a time, and keeps what it was sent. */
@@ -44,6 +44,7 @@ test('an email is handed to the mail server', async () => {
   ]);
   expect(decode(sent[1].slice(11))).toBe('\0office@school.example\0pä55 word');
   const email = sent[5];
+  expect(email).toContain('\r\nReply-To: <questions@school.example>\r\n');
   expect(decode(email.match(/Subject: =\?utf-8\?B\?(.*)\?=/)![1])).toBe(MESSAGE.subject);
   const bodies = email.split('base64\r\n\r\n').slice(1).map((part) => decode(part.split('\r\n--')[0].replaceAll('\r\n', '')));
   expect(bodies).toEqual([MESSAGE.text, MESSAGE.html]);

@@ -3,11 +3,15 @@ import { type Body, EMAIL, integer, text, UserError } from './input';
 import { MailError, sendMail } from './smtp';
 
 const NO_REPLY = 'Please do not reply to this email. If you need help, contact the school office.';
-const page = (body: string, name = '') => `<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#1d1d1b">
+/** Where parents' questions go, as nobody reads the mailbox that sends these emails. */
+const OFFICE = 'info@hikmahmk.org.uk';
+const QUESTIONS = `This mailbox is not monitored. If you have any questions, please email ${OFFICE}.`;
+const QUESTIONS_HTML = QUESTIONS.replace(OFFICE, `<a href="mailto:${OFFICE}" style="color:#1f4030">${OFFICE}</a>`);
+const page = (body: string, name = '', footer = NO_REPLY) => `<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#1d1d1b">
 <p>Assalamu alaikum${name},</p>
 ${body}
 <p>Hikmah</p>
-<p style="font-size:13px;color:#626b66">${NO_REPLY}</p>
+<p style="font-size:13px;color:#626b66">${footer}</p>
 </div>`;
 
 /** Emails a sign-in code. Throws if the mail server does not accept it. */
@@ -15,11 +19,12 @@ export async function sendCode(to: string, code: string): Promise<void> {
   const life = 'It works for 10 minutes. Please do not share it. If you did not ask for it, you can ignore this email.';
   await sendMail({
     to,
+    replyTo: OFFICE,
     subject: `${code} is your sign-in code`,
-    text: `Assalamu alaikum,\n\nYour code to book parent consultations is ${code}.\n\n${life}\n\nHikmah\n\n${NO_REPLY}`,
+    text: `Assalamu alaikum,\n\nYour code to book parent consultations is ${code}.\n\n${life}\n\nHikmah\n\n${QUESTIONS}`,
     html: page(`<p>Your code to book parent consultations is:</p>
 <p style="font-size:32px;font-weight:bold;letter-spacing:6px;color:#1f4030;margin:16px 0">${code}</p>
-<p>${life}</p>`),
+<p>${life}</p>`, '', QUESTIONS_HTML),
   });
 }
 
@@ -104,8 +109,9 @@ export async function emailLink(contact: { name: string; email: string }, childr
   const how = `Enter this email address (${contact.email}) and we will email you a code to sign in.`;
   await sendMail({
     to: contact.email,
+    replyTo: OFFICE,
     subject: 'Book your parent consultation',
-    text: `Assalamu alaikum ${contact.name},\n\n${ask}\n${link}\n\n${how}\n\nJazakAllah khair,\nHikmah\n\n${NO_REPLY}`,
+    text: `Assalamu alaikum ${contact.name},\n\n${ask}\n${link}\n\n${how}\n\nJazakAllah khair,\nHikmah\n\n${QUESTIONS}`,
     html: page(
       `<p>${escape(ask)}</p>
 <p style="margin:20px 0"><a href="${link}" style="background:#1f4030;color:#ffffff;padding:12px 22px;border-radius:24px;text-decoration:none;font-weight:bold">Book a time</a></p>
@@ -113,6 +119,7 @@ export async function emailLink(contact: { name: string; email: string }, childr
 <p>${escape(how)}</p>
 <p>JazakAllah khair,</p>`,
       ` ${escape(contact.name)}`,
+      QUESTIONS_HTML,
     ),
   });
   const email = contact.email.toLowerCase();
