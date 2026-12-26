@@ -8,8 +8,8 @@ Parents sign in with their email address and a code sent to it, see their own ch
 - Every parent uses the same web address. They enter an email address the school has for them, are sent a 6-digit code, and stay signed in on that device for 30 days.
 - A code works once, for 10 minutes and five tries. An address can ask for 3 codes in 15 minutes and 8 in a day. An address the school does not have gets the same answer but no email, so nobody can find out who is listed.
 - **Same teacher for both:** one 10-minute visit covering both subjects.
-- **Different teachers:** two visits of 6 minutes, chosen one teacher at a time and never overlapping. Nothing is booked until the parent checks both and confirms.
-- The office can change both lengths in Setup. Time is stored in steps of 2 minutes, so visits of different lengths follow each other without gaps.
+- **Different teachers:** two visits of 5 minutes, chosen one teacher at a time and never overlapping. Nothing is booked until the parent checks both and confirms.
+- The office can change both lengths in Setup. Time is stored by the minute, so visits of different lengths follow each other without gaps.
 - **A teacher who is away:** parents cannot book them on that day and are told why. The child's other teacher can still be booked. If the teacher is there on another day, the visit is offered on that day, also to a child who has already booked their other visit.
 - Booked times are greyed out for everyone else, and update every 10 seconds. The database refuses bookings that overlap, even if two parents confirm at the same moment.
 - A family cannot be booked with two teachers at once, including for brothers and sisters.

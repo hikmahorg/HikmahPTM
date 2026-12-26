@@ -1,4 +1,4 @@
-import { type Absence, bookableVisits, type Day, type Settings, STEP, stepsIn, type Subject, today, visitsFor } from './bookings';
+import { type Absence, bookableVisits, type Day, minutesIn, type Settings, type Subject, today, visitsFor } from './bookings';
 import { batch, isBrokenReference, isDuplicate, q, run, sql } from './db';
 import { type Body, EMAIL, integer, text, UserError } from './input';
 
@@ -114,7 +114,7 @@ export async function guarded<T>(work: Promise<T>, messages: { duplicate?: strin
 export async function saveSettings(body: Body): Promise<void> {
   const title = text(body.title, 'a title', 80);
   const lengths = [body.singleMinutes, body.combinedMinutes].map((value) => integer(value, 'how long a visit is'));
-  if (lengths.some((minutes) => minutes < 4 || minutes > 30 || minutes % STEP)) throw new UserError(400, 'Please choose an even number of minutes, from 4 to 30.');
+  if (lengths.some((minutes) => minutes < 4 || minutes > 30)) throw new UserError(400, 'Please choose from 4 to 30 minutes.');
   await run('UPDATE settings SET title = ?, booking_open = ?, single_minutes = ?, combined_minutes = ?', [
     title,
     body.open === true ? 1 : 0,
@@ -222,7 +222,7 @@ export async function setBlocked(body: Body): Promise<void> {
   const teacherId = integer(body.teacherId, 'a teacher');
   const start = integer(body.start, 'a time');
   const minutes = integer(body.minutes, 'how long to block');
-  if (start % STEP || minutes % STEP || minutes < STEP || minutes > 60) throw new UserError(400, 'That time is not part of this day.');
+  if (minutes < 1 || minutes > 60) throw new UserError(400, 'That time is not part of this day.');
   const end = start + minutes;
   if (body.blocked !== true) {
     await run('DELETE FROM taken_slots WHERE day_id = ? AND teacher_id = ? AND start_min >= ? AND start_min < ? AND appointment_id IS NULL', [
@@ -238,7 +238,7 @@ export async function setBlocked(body: Body): Promise<void> {
     throw new UserError(400, 'That time is not part of this day.');
   }
   await guarded(
-    run('INSERT INTO taken_slots (day_id, teacher_id, start_min) SELECT ?, ?, value FROM json_each(?)', [dayId, teacherId, JSON.stringify(stepsIn(start, minutes))]),
+    run('INSERT INTO taken_slots (day_id, teacher_id, start_min) SELECT ?, ?, value FROM json_each(?)', [dayId, teacherId, JSON.stringify(minutesIn(start, minutes))]),
     {
       duplicate: 'That time has just been booked or blocked.',
       reference: 'That teacher no longer exists. Please refresh the page.',
