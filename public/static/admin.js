@@ -1,4 +1,4 @@
-import { api, ask, date, h, icon, inBreak, minutesOf, range, select, STEP, SUBJECTS, time, timesOn } from './common.js';
+import { api, ask, date, h, icon, inBreak, minutesOf, range, select, SUBJECTS, time, timesOn } from './common.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('dialog');
@@ -189,7 +189,7 @@ function teacherTimes(teacher, day) {
   const mine = (x) => x.day_id === day.id && x.teacher_id === teacher.id;
   const at = new Map();
   for (const b of data.blocked.filter(mine)) at.set(b.start_min, true);
-  for (const a of data.appointments.filter(mine)) for (let start = a.start_min; start < a.start_min + a.minutes; start += STEP) at.set(start, a);
+  for (const a of data.appointments.filter(mine)) for (let start = a.start_min; start < a.start_min + a.minutes; start++) at.set(start, a);
   return timesOn(day, visitLength(teacher), (start) => at.get(start));
 }
 
@@ -219,7 +219,7 @@ function planView() {
   const now = minutesNow(day);
 
   const cell = (teacher, { start, end, by, short }) => {
-    const props = { rowspan: (end - start) / STEP, style: `height:${((end - start) / STEP) * 16}px` };
+    const props = { rowspan: end - start, style: `height:${(end - start) * 8}px` };
     if (by?.id) {
       return h('td', props, h('button', { class: `cell booked ${by.subject}`, onclick: () => details(by) },
         h('b', {}, by.child_name), h('div', { class: 'sub' }, [time(start), by.parent_name, by.subject !== 'both' && SUBJECTS[by.subject]].filter(Boolean).join(', ')),
@@ -235,13 +235,13 @@ function planView() {
     }, `${time(start)} `, h('span', {}, by ? 'Blocked' : 'Block this time')));
   };
   const rows = [];
-  for (let start = day.start_min; start < day.end_min; start += STEP) {
+  for (let start = day.start_min; start < day.end_min; start++) {
     if (inBreak(day, start)) {
       if (start === day.break_start) rows.push(h('tr', { class: 'break' }, h('th', { scope: 'row', class: now >= start && now < day.break_end && 'now' }, time(start)), h('td', { colspan: teachers.length }, `Salah break until ${time(day.break_end)}`)));
       continue;
     }
     rows.push(h('tr', { class: start % 60 === 0 && 'hour' },
-      start % 10 === 0 && h('th', { scope: 'row', rowspan: 10 / STEP, class: now >= start && now < start + 10 && 'now' }, time(start)),
+      start % 10 === 0 && h('th', { scope: 'row', rowspan: 10, class: now >= start && now < start + 10 && 'now' }, time(start)),
       columns.map(({ teacher, times }) => times.has(start) && cell(teacher, times.get(start)))));
   }
   const awayOnDay = data.teachers.filter((t) => isAway(dayId, t.id));
@@ -761,7 +761,7 @@ function options(legend, name, choices, value) {
     h('label', { class: 'option' }, h('input', { type: 'radio', name, value: key, checked: key === value }), label)));
 }
 
-const LENGTHS = Array.from({ length: 14 }, (_, i) => [String(i * 2 + 4), `${i * 2 + 4} minutes`]);
+const LENGTHS = Array.from({ length: 27 }, (_, i) => [String(i + 4), `${i + 4} minutes`]);
 
 function bookingSettings() {
   const { settings } = data;

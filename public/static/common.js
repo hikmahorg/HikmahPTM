@@ -81,8 +81,6 @@ export const minutesOf = (value) => {
   return hours * 60 + minutes;
 };
 
-/** Time is booked in steps of this many minutes. */
-export const STEP = 2;
 export const inBreak = (day, start) => start >= day.break_start && start < day.break_end;
 /** The parts of a day either side of its break, each as [start, end]. */
 export const sessions = (day) =>
@@ -90,7 +88,7 @@ export const sessions = (day) =>
 
 /**
  * Splits one teacher's day into the times to show, each following on from the last so that no time is wasted.
- * `takenBy(start)` says what fills a step: a visit with its own length in minutes, `true`, or nothing.
+ * `takenBy(start)` says what fills a minute: a visit with its own length in minutes, `true`, or nothing.
  * Free time that is too little for a visit of `minutes` comes back with `short` set.
  */
 export function timesOn(day, minutes, takenBy) {
@@ -99,7 +97,7 @@ export function timesOn(day, minutes, takenBy) {
     for (let start = from, end; start < to; start = end) {
       const by = takenBy(start) || null;
       const length = by?.minutes ?? minutes;
-      for (end = start + STEP; end < to && end < start + length && (takenBy(end) || null) === by;) end += STEP;
+      for (end = start + 1; end < to && end < start + length && (takenBy(end) || null) === by;) end++;
       times.push({ start, end, by, short: !by && end - start < minutes });
     }
   }

@@ -205,17 +205,18 @@ dd { margin: 0; overflow-wrap: anywhere; }
   @page { size: A4 landscape; margin: 10mm; }
   .noprint, .admin .side, .toast { display: none !important; }
   body { background: #fff; font-size: 11px; }
-  .main, .wrap { padding: 0; min-height: 0; }
+  .main, .wrap { padding: 0; min-height: 0; gap: 10px; }
+  .main h1 { font-size: 22px; }
   .tablebox { border: 0; overflow: visible; max-height: none; }
   .plan { width: 100%; table-layout: fixed; }
   .plan td { min-width: 0; height: auto !important; }
-  .plan tr { height: 7.4px; }
+  .plan tr { height: 3.7px; }
   .plan td, .plan tbody th { padding: 0 2px; font-size: 9px; }
-  .plan thead th { padding: 3px 5px; font-size: 9px; white-space: normal; }
+  .plan thead th { padding: 3px 5px; font-size: 9px; line-height: 1.2; white-space: normal; }
   .plan thead th:first-child { width: 40px; padding: 3px 2px; font-size: 9px; }
   .plan .break td { padding: 2px 6px; font-size: 10px; }
-  .plan .cell { height: auto; padding: 0 4px; border-radius: 3px; font-size: 8px; line-height: 1.2; }
-  .plan .cell.booked b { font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .plan .cell { height: auto; padding: 0 4px; border-radius: 3px; font-size: 7.5px; line-height: 1.05; }
+  .plan .cell.booked b { font-size: 8.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* One teacher has the width for each booking to go on one line. */
   .plan:not(:has(thead th:nth-child(3))) .cell.booked { display: flex; align-items: center; gap: 14px; }
   .plan thead th, .plan tbody th, .plan thead th:first-child { position: static; }

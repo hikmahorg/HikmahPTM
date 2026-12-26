@@ -1,4 +1,4 @@
-import { api, ask, date, dateTile, h, icon, range, sessions, STEP, SUBJECTS, time, timesOn } from './common.js';
+import { api, ask, date, dateTile, h, icon, range, sessions, SUBJECTS, time, timesOn } from './common.js';
 
 const app = document.getElementById('app');
 let portal;
@@ -58,9 +58,9 @@ function go(nextChild, nextStep = 0) {
 function state(visit, day, start) {
   const end = start + visit.minutes;
   if (!day || portal.isAway(day.id, visit.teacherId) || !sessions(day).some(([from, to]) => start >= from && end <= to)) return 'booked';
-  const steps = Array.from({ length: visit.minutes / STEP }, (_, i) => start + i * STEP);
-  if (steps.some((t) => portal.isTaken(day.id, visit.teacherId, t))) return 'booked';
-  if (steps.some((t) => portal.isMine(day.id, t))) return 'clash';
+  const span = Array.from({ length: visit.minutes }, (_, i) => start + i);
+  if (span.some((t) => portal.isTaken(day.id, visit.teacherId, t))) return 'booked';
+  if (span.some((t) => portal.isMine(day.id, t))) return 'clash';
   return child.visits.some((v) => {
     const other = v.subject !== visit.subject && picks[v.subject];
     return other && other.dayId === day.id && start < other.start + v.minutes && other.start < end;

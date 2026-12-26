@@ -4,9 +4,6 @@ import { sendVisit, type VisitDetails } from './email';
 import { OWN_FAMILIES, type Parent } from './families';
 import { type Body, integer, text, UserError } from './input';
 
-/** Time is booked in steps of 2 minutes, so 6 and 10-minute visits can follow each other without a gap. */
-export const STEP = 2;
-
 export type Subject = 'is' | 'i2a';
 
 export interface Settings {
@@ -79,8 +76,8 @@ export function bookableVisits(visits: Visit[], booked: Visit['subject'][], days
   return { visits: left.filter((v) => !isAway(v)), unavailable: left.filter(isAway) };
 }
 
-/** Every step of time that a visit takes up. */
-export const stepsIn = (start: number, minutes: number) => Array.from({ length: minutes / STEP }, (_, i) => start + i * STEP);
+/** Every minute that a visit takes up. Time is stored by the minute, so visits of any length can follow each other without a gap. */
+export const minutesIn = (start: number, minutes: number) => Array.from({ length: minutes }, (_, i) => start + i);
 
 /** Books every consultation one of this parent's own children still needs. */
 export async function createBooking(parent: Parent, body: Body): Promise<void> {
@@ -130,12 +127,11 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
       absences.some((a) => a.day_id === dayId && a.teacher_id === need.teacherId) ||
       start < day.start_min ||
       start + need.minutes > day.end_min ||
-      (start < day.break_end && start + need.minutes > day.break_start) ||
-      start % STEP !== 0
+      (start < day.break_end && start + need.minutes > day.break_start)
     ) {
       throw new UserError(400, 'That time is not available. Please choose another.');
     }
-    const times = stepsIn(start, need.minutes);
+    const times = minutesIn(start, need.minutes);
     for (const time of times) {
       if (occupied.has(`${dayId}:${time}`)) {
         throw new UserError(400, 'Please choose two different times, as you cannot see both teachers at once.');
@@ -164,15 +160,13 @@ export async function createBooking(parent: Parent, body: Body): Promise<void> {
         a.minutes,
       ]),
     );
-    for (const time of a.times) {
-      statements.push(
-        sql(
-          `INSERT INTO taken_slots (day_id, teacher_id, start_min, family_id, appointment_id)
-           VALUES (?, ?, ?, ?, (SELECT id FROM appointments WHERE booking_id = ${bookingId} AND subject = ?))`,
-          [a.dayId, a.teacherId, time, child.family_id, childId, a.subject],
-        ),
-      );
-    }
+    statements.push(
+      sql(
+        `INSERT INTO taken_slots (day_id, teacher_id, start_min, family_id, appointment_id)
+         SELECT ?, ?, value, ?, (SELECT id FROM appointments WHERE booking_id = ${bookingId} AND subject = ?) FROM json_each(?)`,
+        [a.dayId, a.teacherId, child.family_id, childId, a.subject, JSON.stringify(a.times)],
+      ),
+    );
   }
   try {
     await batch(statements);

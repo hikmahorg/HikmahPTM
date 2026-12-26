@@ -167,8 +167,8 @@ test('a child can only be booked once, until the booking is cancelled', async ()
   expect((await book(1, true, [640])).status).toBe(201);
 });
 
-test('times outside the day, off the grid, in the past or on unknown days are refused', async () => {
-  for (const start of [590, 605, 650, 660]) expect((await book(1, true, [start])).status).toBe(400);
+test('times outside the day, between minutes, in the past or on unknown days are refused', async () => {
+  for (const start of [590, 605.5, 650, 660]) expect((await book(1, true, [start])).status).toBe(400);
   for (const dayId of [2, 99]) {
     expect((await book(1, true, [600], { appointments: [{ subject: 'both', dayId, start: 600 }] })).status).toBe(400);
   }
@@ -191,7 +191,7 @@ test('a parent sees their own children only, and nothing about who took other sl
   await book(2, true, [600], { notes: 'private note' });
   const { data } = await call('GET', '/api/family', undefined, cookies[1]);
   expect(data.children.map((s: { id: number }) => s.id).sort()).toEqual([101, 201]);
-  expect(data.taken).toHaveLength(10);
+  expect(data.taken).toHaveLength(20);
   expect(data.mine).toHaveLength(0);
   const page = JSON.stringify(data);
   for (const secret of ['Kid2', 'Parent 2', '900002', emailOf(2), 'private note', 'token-']) expect(page).not.toContain(secret);
@@ -600,7 +600,7 @@ test('visits of 6 and 10 minutes follow each other without gaps or overlaps', as
   const cookie = await signIn();
   const save = (singleMinutes: unknown, combinedMinutes: unknown) =>
     call('POST', '/api/admin/settings', { title: 'Consultations', open: true, singleMinutes, combinedMinutes }, cookie);
-  for (const [single, combined] of [[5, 10], [6, 32], [0, 10], ['6', 10]]) expect((await save(single, combined)).status).toBe(400);
+  for (const [single, combined] of [[3, 10], [6, 31], [0, 10], [5.5, 10], ['6', 10]]) expect((await save(single, combined)).status).toBe(400);
   expect((await save(6, 10)).status).toBe(200);
 
   // Two different teachers, straight after each other.
@@ -670,12 +670,27 @@ test('marking a teacher as away keeps booked visits and marks them for the offic
   expect(await visits()).toEqual([0, 0]);
 });
 
+test('5-minute visits follow each other, also after a longer one booked earlier', async () => {
+  await run('UPDATE settings SET single_minutes = 6');
+  expect((await book(1, false, [600, 606])).status).toBe(201);
+  await run('UPDATE settings SET single_minutes = 5');
+  for (const start of [601, 605]) expect((await book(2, false, [start, 620])).status).toBe(409);
+  expect((await book(2, false, [606, 601])).status).toBe(201);
+  // One minute of overlap is refused, and the next minute is free.
+  expect((await book(3, false, [610, 630])).status).toBe(409);
+  expect((await book(3, false, [611, 630])).status).toBe(201);
+  expect(await q('SELECT start_min, minutes FROM appointments WHERE teacher_id = ? ORDER BY start_min', [ISLAMIC])).toEqual([
+    { start_min: 600, minutes: 6 }, { start_min: 606, minutes: 5 }, { start_min: 611, minutes: 5 },
+  ]);
+});
+
 test('the times shown fill the day around the break and other visits', () => {
   const day = { start_min: 660, end_min: 840, break_start: 720, break_end: 750 };
   const starts = (minutes: number, takenBy: (start: number) => unknown = () => false) =>
     timesOn(day, minutes, takenBy).filter((t: any) => !t.short).map((t: any) => t.start);
   expect(starts(6)).toHaveLength(25);
   expect(starts(10)).toHaveLength(15);
+  expect(starts(5)).toHaveLength(30);
   expect(starts(6).slice(8, 12)).toEqual([708, 714, 750, 756]);
   // After a 10-minute visit at 11:06, the next 6-minute one starts at 11:16.
   const visit = { minutes: 10 };
