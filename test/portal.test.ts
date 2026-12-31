@@ -6,6 +6,7 @@ import app from '../src/app';
 import { timesOn } from '../public/static/common.js';
 import { q, run } from '../src/db';
 import { sendSome } from '../src/mailing';
+import { sendNotices } from '../src/notices';
 import { parseCsv } from '../src/roster';
 import type { Message } from '../src/smtp';
 
@@ -74,7 +75,7 @@ const taken = () => q('SELECT DISTINCT day_id, teacher_id, start_min / 10 * 10 A
 beforeAll(() => applyD1Migrations(env.DB, env.TEST_MIGRATIONS));
 
 beforeEach(async () => {
-  for (const table of ['login_failures', 'login_codes', 'code_requests', 'invites', 'invite_queue', 'bookings', 'taken_slots', 'children', 'families', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
+  for (const table of ['login_failures', 'login_codes', 'code_requests', 'invites', 'invite_queue', 'notices', 'bookings', 'taken_slots', 'children', 'families', 'classes', 'teachers', 'days']) await run(`DELETE FROM ${table}`);
   await run("UPDATE settings SET title = 'Parent Consultations', booking_open = 1, single_minutes = 10, combined_minutes = 20");
   await run("INSERT INTO teachers (id, name, room) VALUES (1, 'Shared', 'R1'), (2, 'Islamic', 'R2'), (3, 'Ilm', 'R3')");
   await run("INSERT INTO classes (id, name, subject, teacher_id) VALUES (1, 'A', 'is', 1), (2, 'A', 'i2a', 1), (3, 'B', 'is', 2), (4, 'B', 'i2a', 3)");
@@ -381,6 +382,27 @@ test('an email that fails pauses the rest, and is given up after three tries', a
   await sendSome();
   expect(emails).toHaveLength(4);
   expect(await mailing()).toMatchObject({ active: 0, failed: [] });
+});
+
+test('a notice is sent once, when it is due, and tried again if it fails', async () => {
+  const add = (family: number, sendAfter = 0) =>
+    run("INSERT INTO notices (email, name, subject, body, link, send_after) VALUES (?, ?, 'New time', 'One <b>\n\nTwo', 'https://example.com', ?)", [emailOf(family), `Parent ${family}`, sendAfter]);
+  await add(1);
+  await add(2);
+  await add(3, Date.now() + 60_000);
+  sending = false;
+  await sendNotices();
+  expect(emails).toHaveLength(1);
+  expect(await q('SELECT tries, sending_at, sent_at, error FROM notices WHERE id = (SELECT MIN(id) FROM notices)')).toEqual([{ tries: 1, sending_at: 0, sent_at: 0, error: 'Too many emails this hour' }]);
+  sending = true;
+  emails.length = 0;
+  await Promise.all([sendNotices(), sendNotices()]);
+  expect(emails.map((m) => m.to)).toEqual([emailOf(2)]);
+  await run('UPDATE notices SET send_after = 0');
+  await sendNotices();
+  await sendNotices();
+  expect(emails.map((m) => m.to)).toEqual([emailOf(2), emailOf(1), emailOf(3)]);
+  expect(emails[0].text).toContain('Assalamu alaikum Parent 2,\n\nOne <b>\n\nTwo\n\nhttps://example.com');
 });
 
 test('teachers are emailed when a visit is booked or cancelled', async () => {
