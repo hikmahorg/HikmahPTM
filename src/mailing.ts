@@ -49,7 +49,7 @@ export async function sendSome(): Promise<void> {
   await run('DELETE FROM invite_queue WHERE sending_at > 0 AND sending_at < ?', [now - 5 * MINUTE]);
 
   const [used] = await q<{ hour: number; recent: number }>(
-    `SELECT (SELECT COUNT(*) FROM invites WHERE at > ?1) + (SELECT COUNT(*) FROM code_requests WHERE at > ?1)
+    `SELECT (SELECT COUNT(*) FROM invites WHERE at > ?1) + (SELECT COUNT(*) FROM code_requests WHERE at > ?1) + (SELECT COUNT(*) FROM notices WHERE sent_at > ?1)
               + (SELECT COUNT(*) FROM bookings b JOIN appointments a ON a.booking_id = b.id JOIN teachers t ON t.id = a.teacher_id
                   WHERE t.email <> '' AND b.created_at > datetime(?1 / 1000, 'unixepoch')) AS hour,
             (SELECT COUNT(*) FROM invites WHERE at > ?2) AS recent`,

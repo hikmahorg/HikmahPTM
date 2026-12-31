@@ -22,6 +22,8 @@ Parents sign in with their email address and a code sent to it, see their own ch
 - **Families:** import the student list, see who has not booked yet, and email the link to one parent or to everyone who has not had it, with a note of who has been emailed. Emailing everyone carries on by itself, a few emails at a time, and can be stopped. It warns when sign-in emails are not going out.
 - **Setup:** teachers with their rooms and email addresses, classes, consultation days with a break for everyone, teachers who are away on a day, and opening or closing booking.
 
+To email chosen parents something else, such as that a teacher can no longer come, add rows to the `notices` table. The schedule sends each one once and notes when in `sent_at`.
+
 ### The student list
 
 The import takes the same CSV file as the attendance portal, with the columns ID, Name, Surname, Classes, Teachers, Contact 1, C1 Email, C1 Mob, C1 Mob2, C1 Tel, and the same for contacts 2 and 3. It shows what it found before changing anything.

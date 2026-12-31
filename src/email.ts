@@ -129,6 +129,34 @@ export async function emailLink(contact: { name: string; email: string }, childr
   ]);
 }
 
+export interface Notice {
+  email: string;
+  name: string;
+  subject: string;
+  body: string;
+  link: string;
+}
+
+/** Emails a parent a message from the office, with a button that opens the portal. */
+export async function emailNotice({ email, name, subject, body, link }: Notice): Promise<void> {
+  const how = `To sign in, enter this email address (${email}) and we will email you a code.`;
+  const paragraphs = body.split(/\n{2,}/).map((part) => `<p>${escape(part).replace(/\n/g, '<br>')}</p>`);
+  await sendMail({
+    to: email,
+    replyTo: OFFICE,
+    subject,
+    text: `Assalamu alaikum ${name},\n\n${body}\n\n${link}\n\n${how}\n\nJazakAllah khair,\nHikmah\n\n${QUESTIONS}`,
+    html: page(
+      `${paragraphs.join('\n')}
+<p style="margin:20px 0"><a href="${escape(link)}" style="background:#1f4030;color:#ffffff;padding:12px 22px;border-radius:24px;text-decoration:none;font-weight:bold">Choose a time</a></p>
+<p>${escape(how)}</p>
+<p>JazakAllah khair,</p>`,
+      ` ${escape(name)}`,
+      QUESTIONS_HTML,
+    ),
+  });
+}
+
 /** Tells someone in the office, who is waiting for an email to be sent, why it was not. */
 const forOffice = (error: unknown) => (error instanceof MailError ? new UserError(502, error.message) : error);
 
