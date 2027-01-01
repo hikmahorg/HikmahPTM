@@ -1,6 +1,6 @@
 # Changes to the consultation portal
 
-What has changed, why, and how to undo it. Newest first. Read this before changing anything, and add to it in the same pull request as the change. To ask Claude for a change, type `/change` followed by what you want.
+What has changed, why, and how to undo it. Newest first. Read this before changing anything, and add to it in the same pull request as the change.
 
 **This file is public.** Never put names, email addresses, phone numbers, passwords, or details about a particular family or teacher in it.
 
@@ -40,10 +40,10 @@ Undoing code does not undo a migration. Leave the tables as they are, or write a
 
 ## Changes
 
-### 2027-01-01: This record and the `/change` command (#15)
+### 2027-01-01: This record (#15)
 
-- **Asked for:** keep a record of changes in GitHub, and a command that reads it before a change and keeps it up to date.
-- **Changed:** added this file, the `/change` command and `CLAUDE.md`. Nothing in the portal itself.
+- **Asked for:** keep a record of changes in GitHub for future reference.
+- **Changed:** added this file. Nothing in the portal itself.
 - **Database:** no change.
 - **To undo:** revert #15.
 
