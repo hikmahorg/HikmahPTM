@@ -74,6 +74,12 @@ Two things to know:
 - The lock covers where the database runs and is stored. The Worker itself runs in the Cloudflare location nearest each visitor and stores nothing.
 - Cloudflare's free plan allows 10 ms of computing time per request, which importing a whole school may go over. The Workers Paid plan removes that limit.
 
+## Asking for a change
+
+Every change, the reason for it and how to undo it are in [CHANGELOG.md](CHANGELOG.md), along with the decisions that later changes should keep to.
+
+To ask Claude for a change, type `/change` and what you want, such as `/change let parents add a note when they cancel`. Claude reads the record first, tells you if the request goes against an earlier decision, makes the change and adds it to the record. The command is in `.claude/skills/change/SKILL.md`.
+
 ## Changing the look
 
 Colours, type and shared components are in `public/static/theme.css`, which matches the attendance portal. What only this portal has is in `public/static/portal.css`. Logos are in `public/static/brand/`.
